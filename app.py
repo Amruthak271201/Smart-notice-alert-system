@@ -1,7 +1,9 @@
 import csv
 import hashlib
 import io
+import smtplib
 import sqlite3
+from email.message import EmailMessage
 from datetime import date, datetime
 
 import streamlit as st
@@ -9,6 +11,31 @@ import streamlit as st
 st.set_page_config(page_title="Smart Notice Alert System", page_icon="📢", layout="wide")
 
 ADMIN_PASSWORD = "admin123"
+
+def send_email_alert(recipients, subject, body):
+    """Send email alerts using Streamlit secrets. Returns (sent_count, message)."""
+    try:
+        sender = st.secrets["EMAIL_ADDRESS"]
+        app_password = st.secrets["EMAIL_APP_PASSWORD"]
+    except Exception:
+        return 0, "Email is in demo mode. Add EMAIL_ADDRESS and EMAIL_APP_PASSWORD in Streamlit secrets to send real emails."
+    recipients = [r for r in recipients if r and not r.endswith("@example.com")]
+    if not recipients:
+        return 0, "No real student email addresses to alert yet."
+    msg = EmailMessage()
+    msg["From"] = sender
+    msg["To"] = sender
+    msg["Bcc"] = ", ".join(recipients)
+    msg["Subject"] = subject
+    msg.set_content(body)
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as server:
+            server.login(sender, app_password)
+            server.send_message(msg)
+        return len(recipients), f"Email alert sent to {len(recipients)} student(s)."
+    except Exception as e:
+        return 0, f"Email could not be sent: {e}"
+
 
 st.markdown("""
 <style>
@@ -38,6 +65,18 @@ section[data-testid="stSidebar"] h3,
 section[data-testid="stSidebar"] p,
 section[data-testid="stSidebar"] label,
 section[data-testid="stSidebar"] .stMarkdown { color: #0f172a !important; }
+/* Alert boxes have light backgrounds, so their text must be dark */
+div[data-testid="stAlert"] p,
+div[data-testid="stAlert"] li,
+div[data-testid="stAlert"] .stMarkdown { color: #0f172a !important; }
+div[data-testid="stExpander"] p,
+div[data-testid="stExpander"] li,
+div[data-testid="stExpander"] summary { color: #f8fafc !important; }
+div[data-testid="stExpander"] { background: rgba(255,255,255,0.08); border-radius: 14px; }
+button[data-baseweb="tab"] { color: #f8fafc !important; }
+div[data-testid="stRadio"] label p { color: #f8fafc !important; }
+section[data-testid="stSidebar"] div[data-testid="stRadio"] label p { color: #0f172a !important; }
+input, textarea, div[data-baseweb="select"] * { color: #0f172a !important; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -107,6 +146,10 @@ CREATE TABLE IF NOT EXISTS students (
     password_hash TEXT NOT NULL
 )
 """)
+try:
+    cursor.execute("ALTER TABLE students ADD COLUMN email_alerts INTEGER DEFAULT 1")
+except sqlite3.OperationalError:
+    pass
 cursor.execute("""
 CREATE TABLE IF NOT EXISTS departments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -970,6 +1013,14 @@ else:
     st.sidebar.write(f"USN: {student_usn}")
     st.sidebar.write(f"{student_branch} - Semester {student_semester}")
     st.sidebar.write(student_college)
+    cursor.execute("SELECT COALESCE(email_alerts, 1) FROM students WHERE id = ?", (student_id,))
+    alerts_on = cursor.fetchone()[0] == 1
+    new_alerts = st.sidebar.toggle("📧 Email alerts for new notices", value=alerts_on)
+    if new_alerts != alerts_on:
+        cursor.execute("UPDATE students SET email_alerts = ? WHERE id = ?", (1 if new_alerts else 0, student_id))
+        conn.commit()
+        st.sidebar.success("Email alert preference saved.")
+        st.rerun()
     if st.sidebar.button("Student Logout"):
         st.session_state.student = None
         st.rerun()
@@ -991,6 +1042,14 @@ else:
         st.session_state.is_admin = False
         st.rerun()
 
+    st.sidebar.header("📧 Email Alerts")
+    test_email = st.sidebar.text_input("Send test email to", value="")
+    if st.sidebar.button("Send Test Email Alert"):
+        sent, message = send_email_alert([test_email.strip()], "Smart Notice Alert System - Test Email", "Hello! Email alerts are working for Smart Notice Alert System.\n\nOpen the app: https://smart-notice-amrutha.streamlit.app")
+        if sent:
+            st.sidebar.success(message)
+        else:
+            st.sidebar.warning(message)
     st.sidebar.header("Add New Notice")
     with st.sidebar.form("add_notice_form"):
         title = st.text_input("Notice title")
@@ -1037,7 +1096,25 @@ else:
                     ),
                 )
                 conn.commit()
+                # Email alert to matching real students
+                cursor.execute(
+                    """
+                    SELECT email FROM students
+                    WHERE COALESCE(email_alerts, 1) = 1
+                      AND (? = 'All Colleges' OR college = ? OR college IS NULL)
+                      AND (? = 'All Departments' OR branch = ?)
+                    """,
+                    (college, college, department, department),
+                )
+                recipients = [row[0] for row in cursor.fetchall()]
+                sent, email_message = send_email_alert(
+                    recipients,
+                    f"[{priority}] {category}: {title.strip()}",
+                    f"Hello student,\n\nA new notice was published on Smart Notice Alert System.\n\nTitle: {title.strip()}\nCategory: {category}\nPriority: {priority}\nDate: {notice_date.isoformat()}\nCollege: {college}\nDepartment: {department}\n\n{description.strip()}\n\nOpen the app: https://smart-notice-amrutha.streamlit.app\n\nNever miss an opportunity again.",
+                )
+                st.session_state.email_status = email_message
                 st.sidebar.success("Notice published successfully!")
+                st.sidebar.info(email_message)
                 st.rerun()
 
 # ---------- Notice list ----------
