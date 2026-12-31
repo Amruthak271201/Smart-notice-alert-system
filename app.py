@@ -174,6 +174,13 @@ CREATE TABLE IF NOT EXISTS student_progress (
 )
 """)
 cursor.execute("""
+CREATE TABLE IF NOT EXISTS checkin_history (
+    student_id INTEGER NOT NULL,
+    checkin_date TEXT NOT NULL,
+    UNIQUE(student_id, checkin_date)
+)
+""")
+cursor.execute("""
 CREATE TABLE IF NOT EXISTS notice_reads (
     student_id INTEGER NOT NULL,
     notice_id INTEGER NOT NULL,
@@ -623,11 +630,83 @@ if st.session_state.student is not None:
                 "UPDATE student_progress SET xp = xp + 10, streak = ?, last_checkin = ? WHERE student_id = ?",
                 (new_streak, today.isoformat(), sid),
             )
+            cursor.execute("INSERT OR IGNORE INTO checkin_history (student_id, checkin_date) VALUES (?, ?)", (sid, today.isoformat()))
             conn.commit()
             st.balloons()
             st.rerun()
 else:
     st.info("🎮 Login as a student to earn XP, build a daily streak, unlock badges and climb the leaderboard. Reading notices finally pays you back.")
+
+
+# ---------- Daily updates + streak excitement ----------
+st.subheader("🔥 Streak Arena — Come Back Every Day")
+st.write("Small daily wins, big campus energy. Check in, read one notice, finish one mission, protect your streak. Miss a day? Comeback bonus is waiting, no guilt, only glow-up.")
+if st.session_state.student is not None:
+    sid3 = st.session_state.student[0]
+    cursor.execute("SELECT xp, streak, last_checkin FROM student_progress WHERE student_id = ?", (sid3,))
+    xp3, streak3, last3 = cursor.fetchone()
+    # 7 day calendar
+    cursor.execute("SELECT checkin_date FROM checkin_history WHERE student_id = ?", (sid3,))
+    checked_days = {r[0] for r in cursor.fetchall()}
+    if last3:
+        checked_days.add(last3)
+    week_cols = st.columns(7)
+    for i in range(6, -1, -1):
+        d = date.fromordinal(today.toordinal() - i)
+        label = d.strftime("%a")
+        icon = "🔥" if d.isoformat() in checked_days else ("⏳" if i == 0 else "⚪")
+        week_cols[6 - i].metric(label, icon)
+    # milestones
+    milestones = [(3, "🌱 3-Day Starter"), (7, "🔥 7-Day Fire"), (14, "🚀 14-Day Rocket"), (30, "👑 30-Day Campus Legend")]
+    next_milestone = next((m for m in milestones if streak3 < m[0]), None)
+    if next_milestone:
+        st.progress(min(streak3 / next_milestone[0], 1.0), text=f"{streak3}/{next_milestone[0]} days to {next_milestone[1]}")
+    else:
+        st.success("👑 30-Day Campus Legend unlocked. Absolute main-character energy.")
+    # daily missions
+    cursor.execute("SELECT COUNT(*) FROM notice_reads WHERE student_id = ? AND read_at = ?", (sid3, today.isoformat()))
+    read_today = cursor.fetchone()[0] > 0
+    cursor.execute("SELECT COUNT(*) FROM quiz_attempts WHERE student_id = ? AND attempt_date = ?", (sid3, today.isoformat()))
+    quiz_today = cursor.fetchone()[0] > 0
+    missions = [
+        ("🔥 Daily check-in", last3 == today.isoformat(), "+10 XP"),
+        ("✅ Read 1 notice and tap Got it", read_today, "+5 XP"),
+        ("🧠 Finish Daily Quiz", quiz_today, "+10 XP"),
+    ]
+    done_count = sum(1 for _, done, _ in missions if done)
+    st.write(f"**🎯 Today's Missions — {done_count}/3 done**")
+    for name, done, reward in missions:
+        st.write(f"{'✅' if done else '⬜'} {name} ({reward})")
+    if done_count == 3:
+        st.success("🎉 All missions done today. Streak protected, brain upgraded, notices defeated.")
+    elif last3 != today.isoformat() and streak3 > 0:
+        st.warning(f"⚠️ Your {streak3}-day streak is waiting. One tap check-in protects it.")
+else:
+    st.info("Login as a student to see your 7-day streak calendar, milestones and daily missions.")
+
+st.write("**🏆 Streak Leaderboard — Most Consistent Students**")
+cursor.execute("""
+    SELECT s.name, s.college, p.streak, p.xp
+    FROM student_progress p JOIN students s ON s.id = p.student_id
+    ORDER BY p.streak DESC, p.xp DESC LIMIT 5
+""")
+for i, r in enumerate(cursor.fetchall()):
+    st.write(f"{i+1}. **{r[0]}** — 🔥 {r[2]} day streak — {r[3]} XP — {r[1]}")
+
+st.subheader("📰 Daily Campus Updates")
+st.write("Your 30-second morning update. No scrolling 200 group messages.")
+cursor.execute("""
+    SELECT title, category, notice_date, priority FROM notices
+    WHERE notice_date BETWEEN date('now') AND date('now', '+7 days')
+    ORDER BY notice_date ASC LIMIT 5
+""")
+daily_rows = cursor.fetchall()
+if daily_rows:
+    for title, category, ndate, priority in daily_rows:
+        st.write(f"- **{ndate}** • {category} • {title} • {priority}")
+else:
+    st.caption("No deadlines in the next 7 days. Peaceful campus era.")
+st.caption("📧 Students with email alerts ON get new-notice emails automatically. Admin can also send a daily digest from the sidebar.")
 
 st.subheader("🏆 Campus Leaderboard")
 cursor.execute("""
@@ -1046,6 +1125,21 @@ else:
     test_email = st.sidebar.text_input("Send test email to", value="")
     if st.sidebar.button("Send Test Email Alert"):
         sent, message = send_email_alert([test_email.strip()], "Smart Notice Alert System - Test Email", "Hello! Email alerts are working for Smart Notice Alert System.\n\nOpen the app: https://smart-notice-amrutha.streamlit.app")
+        if sent:
+            st.sidebar.success(message)
+        else:
+            st.sidebar.warning(message)
+    if st.sidebar.button("📧 Send Daily Digest Email"):
+        cursor.execute("SELECT email FROM students WHERE COALESCE(email_alerts, 1) = 1")
+        digest_recipients = [r[0] for r in cursor.fetchall()]
+        cursor.execute("""
+            SELECT title, category, notice_date, priority FROM notices
+            WHERE notice_date BETWEEN date('now') AND date('now', '+7 days')
+            ORDER BY notice_date ASC LIMIT 10
+        """)
+        lines = [f"- {r[2]} | {r[1]} | {r[0]} | {r[3]}" for r in cursor.fetchall()]
+        body = "Good morning student!\n\nYour daily campus update from Smart Notice Alert System:\n\n" + ("\n".join(lines) if lines else "No deadlines in the next 7 days.") + "\n\nProtect your streak: open the app, check in, read one notice.\nhttps://smart-notice-amrutha.streamlit.app"
+        sent, message = send_email_alert(digest_recipients, "📰 Daily Campus Update + Streak Reminder", body)
         if sent:
             st.sidebar.success(message)
         else:
