@@ -1,0 +1,1238 @@
+import csv
+import hashlib
+import io
+import sqlite3
+from datetime import date, datetime
+
+import streamlit as st
+
+st.set_page_config(page_title="Smart Notice Alert System", page_icon="📢", layout="wide")
+
+ADMIN_PASSWORD = "admin123"
+
+st.markdown("""
+<style>
+.stApp { background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 45%, #312e81 100%); }
+.hero {
+    background: linear-gradient(90deg, #ec4899, #8b5cf6, #06b6d4);
+    padding: 28px; border-radius: 24px; color: white; margin-bottom: 18px;
+    box-shadow: 0 18px 40px rgba(0,0,0,0.35);
+}
+.hero h1 { color: white; margin: 0; font-size: 42px; }
+.hero p { color: #f8fafc; font-size: 18px; margin: 6px 0 0 0; }
+.card {
+    background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.22);
+    padding: 16px; border-radius: 18px; color: white; min-height: 92px;
+}
+.card b { font-size: 28px; }
+div[data-testid="stMetric"] {
+    background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.22);
+    padding: 14px; border-radius: 18px;
+}
+h1, h2, h3, p, label, .stMarkdown { color: #f8fafc !important; }
+div[data-testid="stMetric"] * { color: #ffffff !important; }
+section[data-testid="stSidebar"] { background: #f8fafc; }
+section[data-testid="stSidebar"] h1,
+section[data-testid="stSidebar"] h2,
+section[data-testid="stSidebar"] h3,
+section[data-testid="stSidebar"] p,
+section[data-testid="stSidebar"] label,
+section[data-testid="stSidebar"] .stMarkdown { color: #0f172a !important; }
+</style>
+""", unsafe_allow_html=True)
+
+
+
+def ai_detect_category_priority(title, description):
+    """Simple AI/NLP keyword detection for category and priority."""
+    text = f"{title} {description}".lower()
+
+    category_keywords = {
+        "Government Exams": ["government exam", "ssc", "upsc", "gate", "banking exam", "railway exam", "kpsc", "defence exam"],
+        "Internships": ["internship", "intern", "stipend", "summer training"],
+        "Hackathons": ["hackathon", "coding challenge", "buildathon"],
+        "Competitions": ["competition", "contest", "quiz", "paper presentation", "project expo"],
+        "Inter-college Fest": ["inter-college fest", "interfest", "cultural fest", "tech fest", "college fest"],
+        "Fees": ["fee", "fees", "payment", "pay", "scholarship", "hostel fee", "tuition"],
+        "Exam": ["exam", "test", "hall ticket", "timetable", "revaluation", "practical"],
+        "Placement": ["placement", "interview", "resume", "aptitude", "job"],
+        "Holiday": ["holiday", "closed", "leave", "festival"],
+    }
+
+    category = "General"
+    best_score = 0
+    for cat, keywords in category_keywords.items():
+        score = sum(1 for word in keywords if word in text)
+        if score > best_score:
+            best_score = score
+            category = cat
+
+    urgent_words = ["urgent", "last date", "deadline", "tomorrow", "today", "immediately", "fine"]
+    important_words = ["important", "submit", "register", "apply", "meeting", "drive"]
+
+    if any(word in text for word in urgent_words):
+        priority = "Urgent"
+    elif any(word in text for word in important_words):
+        priority = "Important"
+    else:
+        priority = "Normal"
+
+    return category, priority
+
+
+def hash_password(password):
+    return hashlib.sha256(password.encode()).hexdigest()
+
+
+conn = sqlite3.connect("notices.db", check_same_thread=False)
+cursor = conn.cursor()
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS notices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    notice_date TEXT NOT NULL,
+    description TEXT,
+    priority TEXT NOT NULL
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS students (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    usn TEXT UNIQUE NOT NULL,
+    email TEXT UNIQUE NOT NULL,
+    branch TEXT NOT NULL,
+    semester TEXT NOT NULL,
+    password_hash TEXT NOT NULL
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS departments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT UNIQUE NOT NULL,
+    code TEXT NOT NULL,
+    program TEXT NOT NULL
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS colleges (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT UNIQUE NOT NULL,
+    location TEXT NOT NULL
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS student_progress (
+    student_id INTEGER PRIMARY KEY,
+    xp INTEGER DEFAULT 0,
+    streak INTEGER DEFAULT 0,
+    last_checkin TEXT
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS notice_reads (
+    student_id INTEGER NOT NULL,
+    notice_id INTEGER NOT NULL,
+    read_at TEXT,
+    UNIQUE(student_id, notice_id)
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS student_interests (
+    student_id INTEGER NOT NULL,
+    category TEXT NOT NULL,
+    UNIQUE(student_id, category)
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS notice_interests (
+    student_id INTEGER NOT NULL,
+    notice_id INTEGER NOT NULL,
+    UNIQUE(student_id, notice_id)
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS poll_votes (
+    student_id INTEGER PRIMARY KEY,
+    poll_date TEXT,
+    choice TEXT
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS quiz_attempts (
+    student_id INTEGER NOT NULL,
+    quiz_date TEXT NOT NULL,
+    correct INTEGER,
+    UNIQUE(student_id, quiz_date)
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS team_posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_name TEXT,
+    college TEXT,
+    event_title TEXT,
+    skill_needed TEXT,
+    message TEXT,
+    created_at TEXT
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS campus_issues (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_name TEXT, college TEXT, category TEXT, title TEXT, description TEXT,
+    urgency TEXT, status TEXT DEFAULT 'Open', created_at TEXT
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS issue_supports (
+    student_id INTEGER NOT NULL, issue_id INTEGER NOT NULL,
+    UNIQUE(student_id, issue_id)
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS lost_found (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_name TEXT, item_type TEXT, item_name TEXT, location TEXT, contact_note TEXT, created_at TEXT
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS resource_posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_name TEXT, subject TEXT, resource_type TEXT, title TEXT, link_or_note TEXT, created_at TEXT
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS study_buddies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_name TEXT, subject TEXT, preferred_time TEXT, goal TEXT, created_at TEXT
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS mood_checkins (
+    student_id INTEGER NOT NULL, checkin_date TEXT NOT NULL, mood TEXT,
+    UNIQUE(student_id, checkin_date)
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS saved_notices (
+    student_id INTEGER NOT NULL,
+    notice_id INTEGER NOT NULL,
+    UNIQUE(student_id, notice_id)
+)
+""")
+conn.commit()
+
+# Add department column to notices if this database was created earlier
+def award_xp(student_id, points):
+    cursor.execute("INSERT OR IGNORE INTO student_progress (student_id, xp, streak) VALUES (?, 0, 0)", (student_id,))
+    cursor.execute("UPDATE student_progress SET xp = xp + ? WHERE student_id = ?", (points, student_id))
+    conn.commit()
+
+
+def badge_for_xp(xp):
+    if xp >= 500:
+        return "👑 Campus Legend"
+    if xp >= 300:
+        return "🚀 Opportunity Hunter"
+    if xp >= 150:
+        return "🔥 Deadline Dodger"
+    if xp >= 50:
+        return "😎 Notice Pro"
+    return "🌱 Notice Newbie"
+
+
+cursor.execute("PRAGMA table_info(notices)")
+notice_columns = [row[1] for row in cursor.fetchall()]
+if "department" not in notice_columns:
+    cursor.execute("ALTER TABLE notices ADD COLUMN department TEXT DEFAULT 'All Departments'")
+    conn.commit()
+
+cursor.execute("PRAGMA table_info(students)")
+student_columns = [row[1] for row in cursor.fetchall()]
+if "college" not in student_columns:
+    cursor.execute("ALTER TABLE students ADD COLUMN college TEXT DEFAULT 'Akash Institute of Engineering and Technology'")
+    conn.commit()
+
+if "college" not in notice_columns:
+    cursor.execute("ALTER TABLE notices ADD COLUMN college TEXT DEFAULT 'All Colleges'")
+    conn.commit()
+
+college_list = [
+    ("Akash Institute of Engineering and Technology", "Devanahalli, Bengaluru"),
+    ("Nitte Meenakshi Institute of Technology", "Yelahanka, Bengaluru"),
+    ("Sir M Visvesvaraya Institute of Technology", "Hunasamaranahalli, Bengaluru"),
+    ("REVA University", "Kattigenahalli, Bengaluru"),
+    ("BMS Institute of Technology and Management", "Yelahanka, Bengaluru"),
+    ("Dayananda Sagar College of Engineering", "Kumaraswamy Layout, Bengaluru"),
+    ("CMR Institute of Technology", "Whitefield, Bengaluru"),
+    ("Atria Institute of Technology", "Hebbal, Bengaluru"),
+]
+cursor.executemany(
+    "INSERT OR IGNORE INTO colleges (name, location) VALUES (?, ?)",
+    college_list,
+)
+conn.commit()
+
+# Akash Institute of Engineering and Technology, Devanahalli - department database
+college_departments = [
+    ("Artificial Intelligence and Data Science", "AD", "B.E."),
+    ("Computer Science and Engineering", "CS", "B.E."),
+    ("CSE (Artificial Intelligence and Machine Learning)", "AI", "B.E."),
+    ("CSE (Data Science)", "DS", "B.E."),
+    ("CSE (Cyber Security)", "CY", "B.E."),
+    ("Information Science and Engineering", "IS", "B.E."),
+    ("Electronics and Communication Engineering", "EC", "B.E."),
+    ("Mechanical Engineering", "ME", "B.E."),
+    ("Master of Business Administration", "MBA", "MBA"),
+    ("Master of Computer Applications", "MCA", "MCA"),
+]
+cursor.executemany(
+    "INSERT OR IGNORE INTO departments (name, code, program) VALUES (?, ?, ?)",
+    college_departments,
+)
+conn.commit()
+
+
+# Sample student database for exhibition demo
+cursor.execute("SELECT COUNT(*) FROM students")
+if cursor.fetchone()[0] < 120:
+    sample_student_names = [
+        "Aarav Kumar", "Ananya Reddy", "Arjun Sharma", "Bhavya Nair", "Chaitanya Rao",
+        "Deepika Singh", "Divya Menon", "Gaurav Patel", "Harini Krishna", "Ishita Verma",
+        "Karthik Reddy", "Kavya Shetty", "Kiran Kumar", "Lakshmi Prasad", "Manasa Rao",
+        "Naveen Kumar", "Neha Gupta", "Nikhil Sharma", "Pooja Reddy", "Pranav Nair",
+        "Priya Singh", "Rahul Verma", "Rakesh Kumar", "Riya Sharma", "Rohan Patel",
+        "Sahana Rao", "Sanjay Kumar", "Shreya Menon", "Sneha Reddy", "Varun Krishna",
+    ]
+    first_names = ["Aarav", "Ananya", "Arjun", "Bhavya", "Chaitanya", "Deepika", "Divya", "Gaurav", "Harini", "Ishita", "Karthik", "Kavya", "Kiran", "Lakshmi", "Manasa", "Naveen", "Neha", "Nikhil", "Pooja", "Pranav"]
+    last_names = ["Kumar", "Reddy", "Sharma", "Nair", "Rao", "Singh", "Menon", "Patel", "Krishna", "Verma", "Shetty", "Prasad", "Gupta"]
+    sample_students = []
+    for index in range(1, 121):
+        if index <= len(sample_student_names):
+            student_name = sample_student_names[index - 1]
+        else:
+            student_name = f"{first_names[(index - 1) % len(first_names)]} {last_names[(index - 1) % len(last_names)]}"
+        dept_name, dept_code, dept_program = college_departments[(index - 1) % len(college_departments)]
+        college_name = college_list[(index - 1) % len(college_list)][0]
+        sample_students.append((
+            student_name,
+            f"DEMO{index:03d}",
+            f"student{index}@example.com",
+            dept_name,
+            str((index % 8) + 1),
+            hash_password("student123"),
+            college_name,
+        ))
+    cursor.executemany(
+        """
+        INSERT OR IGNORE INTO students (name, usn, email, branch, semester, password_hash, college)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        sample_students,
+    )
+    conn.commit()
+
+# Give sample students starter XP so leaderboard looks alive in demo
+cursor.execute("SELECT id FROM students ORDER BY id")
+for (sid,) in cursor.fetchall():
+    cursor.execute(
+        "INSERT OR IGNORE INTO student_progress (student_id, xp, streak) VALUES (?, ?, ?)",
+        (sid, (sid * 37) % 450 + 20, (sid % 7) + 1),
+    )
+conn.commit()
+
+cursor.execute("SELECT COUNT(*) FROM notices")
+if cursor.fetchone()[0] < 30:
+    sample_notices = [
+        ("Semester exam timetable released", "Exam", "2027-01-04", "Check the notice board and student portal for your exam dates.", "Urgent"),
+        ("Backlog exam hall tickets", "Exam", "2027-01-02", "Collect hall tickets from the exam section.", "Urgent"),
+        ("Internal assessment test 1", "Exam", "2027-01-12", "IA test 1 starts for all branches.", "Important"),
+        ("Practical exam schedule", "Exam", "2027-01-18", "Practical exams will be held in the respective labs.", "Important"),
+        ("Revaluation application", "Exam", "2027-01-25", "Apply for revaluation before the last date.", "Normal"),
+        ("Exam fee last date", "Fees", "2027-01-03", "Pay exam fees before the deadline to avoid fine.", "Urgent"),
+        ("Tuition fee installment", "Fees", "2027-01-10", "Second installment of tuition fee is due.", "Important"),
+        ("Hostel fee payment", "Fees", "2027-01-15", "Hostel students must pay the hostel fee.", "Important"),
+        ("Bus pass renewal", "Fees", "2027-01-20", "Renew your college bus pass for this semester.", "Normal"),
+        ("Scholarship documents", "Fees", "2027-01-08", "Submit scholarship documents to the office.", "Urgent"),
+        ("Placement drive", "Placement", "2027-01-10", "Placement drive for final year students in the seminar hall.", "Important"),
+        ("Aptitude training", "Placement", "2027-01-06", "Aptitude training session for placement preparation.", "Normal"),
+        ("Resume submission", "Placement", "2027-01-07", "Submit your updated resume to the placement cell.", "Important"),
+        ("Mock interview", "Placement", "2027-01-14", "Mock interviews will be conducted for registered students.", "Normal"),
+        ("Internship applications", "Placement", "2027-01-16", "Apply for internships through the placement portal.", "Important"),
+        ("New Year holiday", "Holiday", "2027-01-01", "College will remain closed for New Year.", "Normal"),
+        ("Makar Sankranti holiday", "Holiday", "2027-01-15", "College will remain closed for Makar Sankranti.", "Normal"),
+        ("Republic Day", "Holiday", "2027-01-26", "Flag hoisting at 8 AM. All students must attend.", "Normal"),
+        ("Library book return", "General", "2027-01-05", "Return overdue library books to avoid fine.", "Important"),
+        ("ID card renewal", "General", "2027-01-09", "Renew your student ID card at the office.", "Normal"),
+        ("Innovation exhibition", "General", "2027-01-11", "Innovation exhibition for student projects.", "Important"),
+        ("Hackathon registration", "General", "2027-01-13", "Register your team for the college hackathon.", "Normal"),
+        ("Sports day", "General", "2027-01-19", "Annual sports day events on the college ground.", "Normal"),
+        ("Blood donation camp", "General", "2027-01-21", "Blood donation camp in the college auditorium.", "Normal"),
+        ("Parent teacher meeting", "General", "2027-01-23", "Parent teacher meeting for all branches.", "Important"),
+        ("Workshop on AI", "General", "2027-01-24", "One day workshop on Artificial Intelligence.", "Normal"),
+        ("Project submission", "General", "2027-01-27", "Submit your project report to your guide.", "Urgent"),
+        ("Attendance shortage list", "General", "2027-01-28", "Students with low attendance must meet their mentor.", "Important"),
+        ("Semester registration", "General", "2027-02-01", "Register for the new semester courses.", "Important"),
+        ("College fest auditions", "General", "2027-02-03", "Auditions for cultural events in the auditorium.", "Normal"),
+    ]
+    cursor.executemany(
+        "INSERT INTO notices (title, category, notice_date, description, priority) VALUES (?, ?, ?, ?, ?)",
+        sample_notices,
+    )
+    conn.commit()
+
+
+# Extra opportunity notices: government exams, internships, hackathons, competitions and fests
+cursor.execute("""
+SELECT COUNT(*) FROM notices
+WHERE category IN ('Government Exams', 'Internships', 'Hackathons', 'Competitions', 'Inter-college Fest')
+""")
+if cursor.fetchone()[0] == 0:
+    opportunity_notices = [
+        ("GATE exam application reminder", "Government Exams", "2027-01-20", "Students planning M.Tech or PSU jobs should check GATE eligibility and application dates.", "Important"),
+        ("SSC CGL notification", "Government Exams", "2027-02-05", "SSC CGL applications for government jobs. Check official notification before applying.", "Important"),
+        ("Banking exam preparation session", "Government Exams", "2027-01-18", "Free guidance session for IBPS and SBI banking exams.", "Normal"),
+        ("Railway recruitment alert", "Government Exams", "2027-02-10", "Railway recruitment notification for eligible students. Verify details on the official website.", "Important"),
+        ("KPSC exam awareness program", "Government Exams", "2027-01-25", "Session on Karnataka Public Service Commission exams and preparation strategy.", "Normal"),
+        ("UPSC civil services guidance", "Government Exams", "2027-02-15", "Introductory guidance for UPSC aspirants.", "Normal"),
+        ("AI internship applications open", "Internships", "2027-01-15", "Apply for AI and Data Science internships with resume and GitHub profile.", "Important"),
+        ("Web development internship", "Internships", "2027-01-22", "Internship opportunity for students with HTML, CSS and JavaScript basics.", "Normal"),
+        ("Data analytics internship", "Internships", "2027-01-28", "Work on dashboards, Excel and Python data analysis projects.", "Important"),
+        ("Summer internship registration", "Internships", "2027-02-01", "Register for summer internships through the placement cell.", "Important"),
+        ("Machine learning internship", "Internships", "2027-02-08", "Internship for students interested in ML models and real datasets.", "Normal"),
+        ("Cloud computing internship", "Internships", "2027-02-12", "Learn cloud deployment and DevOps basics during the internship.", "Normal"),
+        ("National level hackathon", "Hackathons", "2027-01-30", "Form a team of 4 and register for the 24-hour hackathon.", "Important"),
+        ("Smart India Hackathon guidance", "Hackathons", "2027-02-03", "Guidance session for Smart India Hackathon problem statements.", "Important"),
+        ("AI hackathon challenge", "Hackathons", "2027-02-14", "Build an AI solution for a real-world problem in 24 hours.", "Normal"),
+        ("Coding hackathon for beginners", "Hackathons", "2027-01-17", "Beginner-friendly coding hackathon with mentors.", "Normal"),
+        ("Web app hackathon", "Hackathons", "2027-02-20", "Build and present a working web application.", "Normal"),
+        ("Project competition", "Competitions", "2027-01-26", "Present your innovative project and win prizes.", "Important"),
+        ("Paper presentation competition", "Competitions", "2027-02-06", "Submit your technical paper abstract before the deadline.", "Important"),
+        ("Quiz competition", "Competitions", "2027-01-21", "Inter-department quiz competition in the seminar hall.", "Normal"),
+        ("Coding competition", "Competitions", "2027-02-09", "Competitive programming contest for all branches.", "Normal"),
+        ("Poster presentation competition", "Competitions", "2027-02-16", "Design a poster on emerging technology trends.", "Normal"),
+        ("Startup idea competition", "Competitions", "2027-02-22", "Pitch your startup idea to judges and mentors.", "Important"),
+        ("Inter-college tech fest", "Inter-college Fest", "2027-02-18", "Technical events, workshops and competitions with other colleges.", "Important"),
+        ("Inter-college cultural fest", "Inter-college Fest", "2027-02-25", "Dance, music, fashion walk and cultural events.", "Normal"),
+        ("Interfest sports meet", "Inter-college Fest", "2027-02-27", "Inter-college sports competitions for registered teams.", "Normal"),
+        ("Inter-college project expo", "Inter-college Fest", "2027-03-02", "Showcase your project to students and faculty from other colleges.", "Important"),
+        ("Inter-college gaming fest", "Inter-college Fest", "2027-03-05", "Esports and gaming events for college teams.", "Normal"),
+        ("Inter-college innovation fest", "Inter-college Fest", "2027-03-08", "Innovation, startup and research showcase with partner colleges.", "Important"),
+    ]
+    cursor.executemany(
+        """
+        INSERT INTO notices (title, category, notice_date, description, priority, department, college)
+        VALUES (?, ?, ?, ?, ?, 'All Departments', 'All Colleges')
+        """,
+        opportunity_notices,
+    )
+    conn.commit()
+
+if "is_admin" not in st.session_state:
+    st.session_state.is_admin = False
+if "student" not in st.session_state:
+    st.session_state.student = None
+
+st.markdown("""
+<div class="hero">
+<h1>📢 Smart Notice Alert System</h1>
+<p>Akash Institute of Engineering and Technology, Devanahalli</p>
+<p>Exams • Fees • Placements • Government Exams • Internships • Hackathons • Competitions • Inter-college Fests</p>
+<p><b>Never miss an opportunity again.</b></p>
+</div>
+""", unsafe_allow_html=True)
+
+with st.expander("College Database - Departments"):
+    st.write("**Akash Institute of Engineering and Technology**")
+    st.write("Prasannahalli Main Road, near Kempegowda International Airport, Devanahalli, Bengaluru - 562110")
+    st.write("Affiliated to Visvesvaraya Technological University (VTU)")
+    cursor.execute("""
+        SELECT d.name, d.code, d.program, COUNT(s.id)
+        FROM departments d
+        LEFT JOIN students s ON s.branch = d.name
+        GROUP BY d.id
+        ORDER BY d.program, d.name
+    """)
+    for dept_name, dept_code, dept_program, student_count in cursor.fetchall():
+        st.write(f"- **{dept_name}** ({dept_code}) - {dept_program} - Registered students: {student_count}")
+    st.write("**Connected Colleges**")
+    cursor.execute("""
+        SELECT c.name, c.location, COUNT(s.id)
+        FROM colleges c
+        LEFT JOIN students s ON s.college = c.name
+        GROUP BY c.id
+        ORDER BY c.name
+    """)
+    for college_name, college_location, college_student_count in cursor.fetchall():
+        st.write(f"- **{college_name}** - {college_location} - Students: {college_student_count}")
+
+# ---------- Dashboard ----------
+cursor.execute("SELECT title, category, notice_date, description, priority FROM notices")
+all_notices = cursor.fetchall()
+today = date.today()
+
+total_notices = len(all_notices)
+urgent_notices = sum(1 for n in all_notices if n[4] == "Urgent")
+upcoming_notices = 0
+for n in all_notices:
+    try:
+        d = datetime.strptime(n[2], "%Y-%m-%d").date()
+        if 0 <= (d - today).days <= 7:
+            upcoming_notices += 1
+    except ValueError:
+        pass
+
+cursor.execute("SELECT COUNT(*) FROM students")
+registered_students = cursor.fetchone()[0]
+
+cursor.execute("SELECT COUNT(*) FROM colleges")
+total_colleges = cursor.fetchone()[0]
+
+col1, col2, col3, col4, col5 = st.columns(5)
+col1.metric("Total Notices", total_notices)
+col2.metric("Urgent Notices", urgent_notices)
+col3.metric("Next 7 Days", upcoming_notices)
+col4.metric("Registered Students", registered_students)
+col5.metric("Colleges", total_colleges)
+
+st.subheader("🔥 Student Dashboard")
+st.write("Your daily campus feed: deadlines, opportunities and trending categories.")
+
+cursor.execute("SELECT category, COUNT(*) FROM notices GROUP BY category ORDER BY COUNT(*) DESC")
+category_counts = cursor.fetchall()
+category_data = {row[0]: row[1] for row in category_counts}
+
+opportunity_categories = ["Government Exams", "Internships", "Hackathons", "Competitions", "Inter-college Fest"]
+opp_cols = st.columns(len(opportunity_categories))
+opp_icons = {"Government Exams": "🏛️", "Internships": "🧑‍💻", "Hackathons": "💻", "Competitions": "🏆", "Inter-college Fest": "🎪"}
+for col, cat in zip(opp_cols, opportunity_categories):
+    col.markdown(f'<div class="card">{opp_icons[cat]}<br><b>{category_data.get(cat, 0)}</b><br>{cat}</div>', unsafe_allow_html=True)
+
+left, right = st.columns(2)
+with left:
+    st.write("**📊 Notices by Category**")
+    st.bar_chart(category_data)
+with right:
+    st.write("**🎓 Students by College**")
+    cursor.execute("""
+        SELECT c.name, COUNT(s.id)
+        FROM colleges c LEFT JOIN students s ON s.college = c.name
+        GROUP BY c.id ORDER BY COUNT(s.id) DESC
+    """)
+    college_data = {row[0].replace(" Institute of Technology", "").replace(" Institute of Engineering and Technology", ""): row[1] for row in cursor.fetchall()}
+    st.bar_chart(college_data)
+
+st.write("**⏰ Upcoming Deadlines**")
+cursor.execute("""
+    SELECT title, category, notice_date, priority
+    FROM notices
+    WHERE notice_date >= date('now')
+    ORDER BY notice_date ASC
+    LIMIT 5
+""")
+for title, category, notice_date, priority in cursor.fetchall():
+    try:
+        d = datetime.strptime(notice_date, "%Y-%m-%d").date()
+        days_left = (d - today).days
+        when = "Today" if days_left == 0 else "Tomorrow" if days_left == 1 else f"{days_left} days left"
+    except ValueError:
+        when = ""
+    st.write(f"- **{title}** — {category} — {notice_date} ({when}) — {priority}")
+
+st.info("💡 Daily student tip: Check urgent notices first, save opportunities you like, and come back daily so you never miss internships, hackathons or exam deadlines.")
+
+# ---------- Funny + useful engagement layer (research-based gamification) ----------
+funny_lines = [
+    "POV: The notice board saw you ignoring it. It is judging you silently. 👀",
+    "Your future self called. They said: please read the deadline notice today. 📞",
+    "Ignoring notices is free. Missing internships is expensive. 💸",
+    "That one friend who says 'bro, when is the exam?' — do not be that friend. 😭",
+    "Deadlines do not chase you. They wait quietly and then attack. ⏰",
+    "You opened Instagram 47 times today. One notice check will not hurt. 📱",
+    "FOMO is real: someone from another college already applied. 🚀",
+]
+st.warning(funny_lines[today.toordinal() % len(funny_lines)])
+st.write(f"**FOMO Meter:** {urgent_notices} urgent notices are waiting. Smart students check before group chat panic starts.")
+
+if st.session_state.student is not None:
+    sid = st.session_state.student[0]
+    cursor.execute("INSERT OR IGNORE INTO student_progress (student_id, xp, streak) VALUES (?, 0, 0)", (sid,))
+    conn.commit()
+    cursor.execute("SELECT xp, streak, last_checkin FROM student_progress WHERE student_id = ?", (sid,))
+    xp, streak, last_checkin = cursor.fetchone()
+    level = xp // 100 + 1
+    st.subheader(f"🎮 Your Campus Game — Level {level} • {badge_for_xp(xp)}")
+    g1, g2, g3 = st.columns(3)
+    g1.metric("XP Points", xp)
+    g2.metric("Daily Streak 🔥", streak)
+    cursor.execute("SELECT COUNT(*) FROM notice_reads WHERE student_id = ?", (sid,))
+    g3.metric("Notices Read ✅", cursor.fetchone()[0])
+    st.progress((xp % 100) / 100, text=f"{xp % 100}/100 XP to Level {level + 1}")
+    if last_checkin == today.isoformat():
+        st.success("Daily check-in done. Streak protected. Your future self is proud. 😎")
+    else:
+        if st.button("🔥 Daily Check-in (+10 XP)"):
+            yesterday = date.fromordinal(today.toordinal() - 1).isoformat()
+            new_streak = streak + 1 if last_checkin == yesterday else 1
+            cursor.execute(
+                "UPDATE student_progress SET xp = xp + 10, streak = ?, last_checkin = ? WHERE student_id = ?",
+                (new_streak, today.isoformat(), sid),
+            )
+            conn.commit()
+            st.balloons()
+            st.rerun()
+else:
+    st.info("🎮 Login as a student to earn XP, build a daily streak, unlock badges and climb the leaderboard. Reading notices finally pays you back.")
+
+st.subheader("🏆 Campus Leaderboard")
+cursor.execute("""
+    SELECT s.name, s.college, s.branch, p.xp, p.streak
+    FROM student_progress p
+    JOIN students s ON s.id = p.student_id
+    ORDER BY p.xp DESC
+    LIMIT 10
+""")
+leader_rows = cursor.fetchall()
+st.dataframe(
+    [
+        {"Rank": i + 1, "Student": r[0], "College": r[1], "Branch": r[2], "XP": r[3], "Streak": r[4], "Badge": badge_for_xp(r[3])}
+        for i, r in enumerate(leader_rows)
+    ],
+    width="stretch",
+)
+
+with st.expander("🔬 Why this works — research behind the project"):
+    st.write("Students ignore notices when everything looks urgent and nothing feels personal. This system fixes that with priority levels, college/department targeting, deadline countdowns and read confirmation.")
+    st.write("Gamification research shows points, badges, leaderboards and challenges can increase learner engagement and motivation when rewards are tied to useful actions, not just opening the app.")
+    st.write("So here XP is earned only for useful actions: daily check-in, marking notices as read, and saving opportunities. Funny nudges bring students back, but the real value is never missing exams, fees, internships, hackathons and fests.")
+    st.write("References: Smirani & Yamani (2024), Electronic Journal of e-Learning; Sailer & Homner (2020), gamification meta-analysis; research on notification fatigue and targeted deadline reminders in higher education.")
+
+
+# ---------- Admin login ----------
+# ---------- Student accounts ----------
+
+# ---------- Out-of-the-box student features ----------
+st.subheader("✨ Out-of-the-Box Campus Features")
+
+if st.session_state.student is not None:
+    sid2 = st.session_state.student[0]
+    st.write("**🎯 Pick your interests — AI will build your For You feed**")
+    interest_options = ["Government Exams", "Internships", "Hackathons", "Competitions", "Inter-college Fest", "Placement", "Exam", "Fees"]
+    cursor.execute("SELECT category FROM student_interests WHERE student_id = ?", (sid2,))
+    current_interests = [r[0] for r in cursor.fetchall()]
+    chosen_interests = st.multiselect("I am interested in", interest_options, default=current_interests)
+    if st.button("Save My Interests"):
+        cursor.execute("DELETE FROM student_interests WHERE student_id = ?", (sid2,))
+        cursor.executemany(
+            "INSERT OR IGNORE INTO student_interests (student_id, category) VALUES (?, ?)",
+            [(sid2, c) for c in chosen_interests],
+        )
+        conn.commit()
+        award_xp(sid2, 5)
+        st.success("Interests saved. Your For You feed is now smarter. +5 XP")
+        st.rerun()
+
+    st.write("**🤖 For You — recommended notices**")
+    cursor.execute("""
+        SELECT title, category, notice_date, priority, department, college
+        FROM notices
+        WHERE notice_date >= date('now')
+        ORDER BY notice_date ASC
+        LIMIT 50
+    """)
+    recs = []
+    for r in cursor.fetchall():
+        score = 0
+        if r[1] in current_interests:
+            score += 50
+        if r[3] == "Urgent":
+            score += 30
+        elif r[3] == "Important":
+            score += 15
+        if r[4] in ("All Departments", st.session_state.student[4]):
+            score += 10
+        if r[5] in ("All Colleges", st.session_state.student[6]):
+            score += 10
+        recs.append((score, r))
+    for score, r in sorted(recs, reverse=True)[:5]:
+        st.write(f"- **{r[0]}** — {r[1]} — {r[2]} — Match score: {score}%")
+else:
+    st.info("Login to unlock For You recommendations, daily quiz, poll voting and team finder.")
+
+# Daily quiz
+st.write("**🧠 Daily 10-Second Quiz (+10 XP)**")
+quiz_questions = [
+    ("Which keyword creates a function in Python?", ["func", "def", "function", "create"], "def"),
+    ("What does AI stand for?", ["Artificial Intelligence", "Auto Internet", "Advanced Input", "Applied Information"], "Artificial Intelligence"),
+    ("Which SQL command reads data?", ["INSERT", "SELECT", "DELETE", "DROP"], "SELECT"),
+    ("HTML is used for?", ["Styling", "Structure of web page", "Database", "Machine learning"], "Structure of web page"),
+    ("Which is a Python library for data?", ["pandas", "photoshop", "excel-only", "chrome"], "pandas"),
+    ("GATE exam is mainly for?", ["M.Tech / PSU", "Driving licence", "Sports", "Music"], "M.Tech / PSU"),
+    ("GitHub is used for?", ["Code hosting", "Food delivery", "Video editing", "Gaming only"], "Code hosting"),
+]
+q_text, q_options, q_answer = quiz_questions[today.toordinal() % len(quiz_questions)]
+st.write(q_text)
+quiz_choice = st.radio("Choose answer", q_options, key="daily_quiz")
+if st.session_state.student is not None:
+    if st.button("Submit Quiz Answer"):
+        cursor.execute(
+            "SELECT 1 FROM quiz_attempts WHERE student_id = ? AND quiz_date = ?",
+            (st.session_state.student[0], today.isoformat()),
+        )
+        if cursor.fetchone():
+            st.warning("You already attempted today's quiz. Come back tomorrow for a new one.")
+        else:
+            correct = 1 if quiz_choice == q_answer else 0
+            cursor.execute(
+                "INSERT OR IGNORE INTO quiz_attempts (student_id, quiz_date, correct) VALUES (?, ?, ?)",
+                (st.session_state.student[0], today.isoformat(), correct),
+            )
+            conn.commit()
+            if correct:
+                award_xp(st.session_state.student[0], 10)
+                st.success("Correct! +10 XP. Brain activated. 🧠")
+                st.balloons()
+            else:
+                st.error(f"Oops. Correct answer: {q_answer}. No XP today, but learning happened.")
+            st.rerun()
+
+# Poll of the day
+st.write("**🗳️ Campus Poll of the Day**")
+st.write("What should college announce more?")
+poll_options = ["Internships", "Hackathons", "Government Exams", "Inter-college Fests", "Placement Drives"]
+poll_choice = st.radio("Vote", poll_options, key="campus_poll")
+if st.session_state.student is not None and st.button("Vote in Poll (+2 XP)"):
+    cursor.execute(
+        "INSERT OR REPLACE INTO poll_votes (student_id, poll_date, choice) VALUES (?, ?, ?)",
+        (st.session_state.student[0], today.isoformat(), poll_choice),
+    )
+    conn.commit()
+    award_xp(st.session_state.student[0], 2)
+    st.success("Vote counted. Democracy, but make it campus. 🗳️")
+    st.rerun()
+cursor.execute("SELECT choice, COUNT(*) FROM poll_votes GROUP BY choice")
+poll_data = {r[0]: r[1] for r in cursor.fetchall()}
+if poll_data:
+    st.bar_chart(poll_data)
+
+# Team finder
+st.write("**🤝 Hackathon / Competition Team Finder**")
+st.write("No team? No problem. Post what you need and find your squad.")
+if st.session_state.student is not None:
+    with st.form("team_post_form"):
+        team_event = st.text_input("Event name", value="National level hackathon")
+        team_skill = st.text_input("Skill needed", value="Python / UI design")
+        team_message = st.text_area("Message", value="Looking for teammates. Beginners welcome!")
+        team_submit = st.form_submit_button("Post Team Request")
+        if team_submit:
+            cursor.execute(
+                "INSERT INTO team_posts (student_name, college, event_title, skill_needed, message, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (st.session_state.student[1], st.session_state.student[6], team_event, team_skill, team_message, today.isoformat()),
+            )
+            conn.commit()
+            award_xp(st.session_state.student[0], 5)
+            st.success("Team request posted. +5 XP")
+            st.rerun()
+cursor.execute("SELECT student_name, college, event_title, skill_needed, message FROM team_posts ORDER BY id DESC LIMIT 5")
+team_rows = cursor.fetchall()
+if team_rows:
+    for r in team_rows:
+        st.write(f"- **{r[0]}** ({r[1]}) needs **{r[3]}** for **{r[2]}** — {r[4]}")
+else:
+    st.caption("No team requests yet. Be the first squad leader.")
+
+# Deadline calendar
+st.write("**🗓️ Next 14 Days Deadline Calendar**")
+cursor.execute("""
+    SELECT notice_date, title, category
+    FROM notices
+    WHERE notice_date BETWEEN date('now') AND date('now', '+14 days')
+    ORDER BY notice_date ASC
+""")
+for dte, ttl, cat in cursor.fetchall():
+    st.write(f"- **{dte}** — {ttl} ({cat})")
+
+
+# ---------- Real day-to-day student problems ----------
+st.subheader("🛠️ Real Student Life — Problems We Actually Face")
+st.write("Bus late? WiFi dead? Attendance danger? Lost ID card? Notes missing before exam? This section solves daily campus pain, so students open the app even when there is no notice.")
+
+# Attendance danger calculator
+st.write("**📉 Attendance Danger Calculator**")
+att_col1, att_col2 = st.columns(2)
+classes_attended = att_col1.number_input("Classes attended", min_value=0, value=30, step=1)
+classes_total = att_col2.number_input("Total classes held", min_value=1, value=45, step=1)
+if classes_total > 0:
+    attendance_percent = classes_attended / classes_total * 100
+    st.metric("Your Attendance", f"{attendance_percent:.1f}%")
+    if attendance_percent >= 85:
+        st.success("Safe zone. Faculty cannot scare you today. 😎")
+    elif attendance_percent >= 75:
+        st.warning("Borderline safe. Do not bunk the next few classes, hero.")
+    else:
+        needed = 0
+        while (classes_attended + needed) / (classes_total + needed) < 0.75 and needed < 200:
+            needed += 1
+        st.error(f"Danger zone! Attend next {needed} classes continuously to reach 75%. No bunking, attendance is watching you. 👀")
+
+# Mood / wellness check-in
+st.write("**💚 10-Second Mood Check-in**")
+mood = st.radio("How is student life today?", ["😎 Chill", "🙂 Okay", "😵 Stressed", "😭 Exam panic", "🔥 Motivated"], horizontal=True, key="mood_radio")
+if st.session_state.student is not None and st.button("Save Mood Check-in (+2 XP)"):
+    cursor.execute(
+        "INSERT OR IGNORE INTO mood_checkins (student_id, checkin_date, mood) VALUES (?, ?, ?)",
+        (st.session_state.student[0], today.isoformat(), mood),
+    )
+    conn.commit()
+    award_xp(st.session_state.student[0], 2)
+    if "Stressed" in mood or "panic" in mood:
+        st.info("Take a 1-minute reset: breathe in 4 seconds, hold 4, breathe out 4. Drink water. One small task first. You have got this. 💚")
+    else:
+        st.success("Mood saved. +2 XP")
+    st.rerun()
+
+# Campus help desk
+st.write("**🚨 Campus Help Desk — Report Real Problems**")
+st.write("WiFi not working, bus issue, hostel/mess problem, lab system dead, classroom projector, water/power — report it. Other students can support it, admin can see what is urgent.")
+if st.session_state.student is not None:
+    with st.form("issue_form"):
+        issue_category = st.selectbox("Problem type", ["WiFi / Internet", "Bus / Transport", "Hostel", "Mess / Canteen", "Classroom", "Lab / Systems", "Library", "Water / Power", "Faculty / Class Change", "Other"])
+        issue_title = st.text_input("Problem title", value="WiFi not working in classroom")
+        issue_desc = st.text_area("Details", value="Internet is very slow since morning.")
+        issue_urgency = st.selectbox("Urgency", ["Normal", "Important", "Urgent"])
+        issue_submit = st.form_submit_button("Report Problem (+5 XP)")
+        if issue_submit:
+            cursor.execute(
+                "INSERT INTO campus_issues (student_name, college, category, title, description, urgency, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'Open', ?)",
+                (st.session_state.student[1], st.session_state.student[6], issue_category, issue_title, issue_desc, issue_urgency, today.isoformat()),
+            )
+            conn.commit()
+            award_xp(st.session_state.student[0], 5)
+            st.success("Problem reported. +5 XP")
+            st.rerun()
+cursor.execute("SELECT id, student_name, category, title, urgency, status FROM campus_issues ORDER BY id DESC LIMIT 5")
+issue_rows = cursor.fetchall()
+if issue_rows:
+    for issue_id, sname, cat, ttl, urg, status in issue_rows:
+        cursor.execute("SELECT COUNT(*) FROM issue_supports WHERE issue_id = ?", (issue_id,))
+        support_count = cursor.fetchone()[0]
+        st.write(f"- **[{status}] {ttl}** — {cat} — {urg} — by {sname} — 🙋 {support_count} students face this too")
+        if st.session_state.student is not None:
+            if st.button(f"Me too 🙋 ({ttl})", key=f"support_{issue_id}"):
+                cursor.execute(
+                    "INSERT OR IGNORE INTO issue_supports (student_id, issue_id) VALUES (?, ?)",
+                    (st.session_state.student[0], issue_id),
+                )
+                conn.commit()
+                st.rerun()
+        if st.session_state.is_admin and status != "Resolved":
+            if st.button(f"Mark Resolved: {ttl}", key=f"resolve_{issue_id}"):
+                cursor.execute("UPDATE campus_issues SET status = 'Resolved' WHERE id = ?", (issue_id,))
+                conn.commit()
+                st.rerun()
+else:
+    st.caption("No campus problems reported yet. Peaceful day, rare species.")
+
+# Lost and found
+st.write("**🔎 Lost & Found**")
+st.write("Lost ID card, bottle, charger, umbrella? Found someone's notebook? Post it here before group chat chaos.")
+if st.session_state.student is not None:
+    with st.form("lost_found_form"):
+        lf_type = st.selectbox("Type", ["Lost", "Found"])
+        lf_item = st.text_input("Item name", value="ID card")
+        lf_location = st.text_input("Location", value="Near canteen")
+        lf_note = st.text_input("Contact note", value="Message me in class group")
+        lf_submit = st.form_submit_button("Post Lost / Found (+3 XP)")
+        if lf_submit:
+            cursor.execute(
+                "INSERT INTO lost_found (student_name, item_type, item_name, location, contact_note, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (st.session_state.student[1], lf_type, lf_item, lf_location, lf_note, today.isoformat()),
+            )
+            conn.commit()
+            award_xp(st.session_state.student[0], 3)
+            st.success("Posted. +3 XP")
+            st.rerun()
+cursor.execute("SELECT student_name, item_type, item_name, location, contact_note FROM lost_found ORDER BY id DESC LIMIT 5")
+for r in cursor.fetchall():
+    st.write(f"- **{r[1]}: {r[2]}** at {r[3]} — by {r[0]} — {r[4]}")
+
+# Notes and PYQ sharing
+st.write("**📚 Notes, PYQ & Study Material Sharing**")
+st.write("Exam tomorrow and notes missing? Students share notes, previous year questions and useful links here.")
+if st.session_state.student is not None:
+    with st.form("resource_form"):
+        res_subject = st.text_input("Subject", value="Mathematics for Computer Science")
+        res_type = st.selectbox("Resource type", ["Notes", "Previous Year Questions", "Important Questions", "YouTube / Link", "Lab Record Help"])
+        res_title = st.text_input("Title", value="Module 1 easy notes")
+        res_link = st.text_input("Link or note", value="Available in class group / library copy")
+        res_submit = st.form_submit_button("Share Resource (+5 XP)")
+        if res_submit:
+            cursor.execute(
+                "INSERT INTO resource_posts (student_name, subject, resource_type, title, link_or_note, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (st.session_state.student[1], res_subject, res_type, res_title, res_link, today.isoformat()),
+            )
+            conn.commit()
+            award_xp(st.session_state.student[0], 5)
+            st.success("Resource shared. +5 XP. You saved someone's exam night.")
+            st.rerun()
+cursor.execute("SELECT student_name, subject, resource_type, title, link_or_note FROM resource_posts ORDER BY id DESC LIMIT 5")
+for r in cursor.fetchall():
+    st.write(f"- **{r[3]}** — {r[1]} — {r[2]} — by {r[0]} — {r[4]}")
+
+# Study buddy
+st.write("**👥 Study Buddy Finder**")
+st.write("Studying alone is boring. Find a buddy for M3, Python, placement aptitude or exam revision.")
+if st.session_state.student is not None:
+    with st.form("study_buddy_form"):
+        buddy_subject = st.text_input("Subject / Goal", value="M3 revision")
+        buddy_time = st.text_input("Preferred time", value="Evening 6 PM")
+        buddy_goal = st.text_input("Goal", value="Finish Module 1 and 2")
+        buddy_submit = st.form_submit_button("Find Study Buddy (+3 XP)")
+        if buddy_submit:
+            cursor.execute(
+                "INSERT INTO study_buddies (student_name, subject, preferred_time, goal, created_at) VALUES (?, ?, ?, ?, ?)",
+                (st.session_state.student[1], buddy_subject, buddy_time, buddy_goal, today.isoformat()),
+            )
+            conn.commit()
+            award_xp(st.session_state.student[0], 3)
+            st.success("Study buddy post added. +3 XP")
+            st.rerun()
+cursor.execute("SELECT student_name, subject, preferred_time, goal FROM study_buddies ORDER BY id DESC LIMIT 5")
+for r in cursor.fetchall():
+    st.write(f"- **{r[0]}** wants to study **{r[1]}** at {r[2]} — Goal: {r[3]}")
+
+st.sidebar.header("Student Account")
+if st.session_state.student is None:
+    login_tab, register_tab = st.sidebar.tabs(["Student Login", "Register"])
+
+    with login_tab:
+        with st.form("student_login_form"):
+            login_email = st.text_input("Student email")
+            login_password = st.text_input("Student password", type="password")
+            login_submitted = st.form_submit_button("Login as Student")
+            if login_submitted:
+                cursor.execute(
+                    "SELECT id, name, usn, email, branch, semester, college FROM students WHERE email = ? AND password_hash = ?",
+                    (login_email.strip().lower(), hash_password(login_password)),
+                )
+                student = cursor.fetchone()
+                if student:
+                    st.session_state.student = student
+                    st.rerun()
+                else:
+                    st.error("Wrong email or password. Please register first if you are new.")
+
+    with register_tab:
+        with st.form("student_register_form"):
+            reg_name = st.text_input("Full name")
+            reg_usn = st.text_input("USN")
+            reg_email = st.text_input("Email")
+            reg_college = st.selectbox(
+                "College",
+                [college[0] for college in college_list]
+            )
+            reg_branch = st.selectbox(
+                "Branch",
+                [dept[0] for dept in college_departments]
+            )
+            reg_semester = st.selectbox("Semester", ["1", "2", "3", "4", "5", "6", "7", "8"])
+            reg_password = st.text_input("Create password", type="password")
+            register_submitted = st.form_submit_button("Create Student Account")
+            if register_submitted:
+                if not reg_name.strip() or not reg_usn.strip() or not reg_email.strip() or not reg_password:
+                    st.error("Please fill all fields.")
+                else:
+                    try:
+                        cursor.execute(
+                            """
+                            INSERT INTO students (name, usn, email, branch, semester, password_hash, college)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                reg_name.strip(),
+                                reg_usn.strip().upper(),
+                                reg_email.strip().lower(),
+                                reg_branch,
+                                reg_semester,
+                                hash_password(reg_password),
+                                reg_college,
+                            ),
+                        )
+                        conn.commit()
+                        st.success("Account created. Now login from Student Login tab.")
+                    except sqlite3.IntegrityError:
+                        st.error("This USN or email is already registered. Please login.")
+else:
+    student_id, student_name, student_usn, student_email, student_branch, student_semester, student_college = st.session_state.student
+    st.sidebar.success(f"Welcome, {student_name}")
+    st.sidebar.write(f"USN: {student_usn}")
+    st.sidebar.write(f"{student_branch} - Semester {student_semester}")
+    st.sidebar.write(student_college)
+    if st.sidebar.button("Student Logout"):
+        st.session_state.student = None
+        st.rerun()
+
+st.sidebar.divider()
+st.sidebar.header("Admin Login")
+if not st.session_state.is_admin:
+    password = st.sidebar.text_input("Admin password", type="password")
+    if st.sidebar.button("Login as Admin"):
+        if password == ADMIN_PASSWORD:
+            st.session_state.is_admin = True
+            st.rerun()
+        else:
+            st.sidebar.error("Wrong password.")
+    st.sidebar.info("Students can view, search and filter notices. Only admin can add or delete notices.")
+else:
+    st.sidebar.success("Logged in as Admin")
+    if st.sidebar.button("Logout"):
+        st.session_state.is_admin = False
+        st.rerun()
+
+    st.sidebar.header("Add New Notice")
+    with st.sidebar.form("add_notice_form"):
+        title = st.text_input("Notice title")
+        category = st.selectbox(
+            "Category",
+            ["AI Auto Detect", "Exam", "Fees", "Placement", "Government Exams", "Internships", "Hackathons", "Competitions", "Inter-college Fest", "Holiday", "General"]
+        )
+        notice_date = st.date_input("Notice date", value=date.today())
+        description = st.text_area("Description")
+        priority = st.selectbox("Priority", ["AI Auto Detect", "Urgent", "Important", "Normal"])
+        department = st.selectbox(
+            "Target department",
+            ["All Departments"] + [dept[0] for dept in college_departments]
+        )
+        college = st.selectbox(
+            "Target college",
+            ["All Colleges"] + [college_item[0] for college_item in college_list]
+        )
+        submitted = st.form_submit_button("Publish Notice")
+
+        if submitted:
+            if title.strip() == "":
+                st.sidebar.error("Please enter a notice title.")
+            else:
+                ai_category, ai_priority = ai_detect_category_priority(title, description)
+                if category == "AI Auto Detect":
+                    category = ai_category
+                if priority == "AI Auto Detect":
+                    priority = ai_priority
+                cursor.execute(
+                    """
+                    INSERT INTO notices
+                    (title, category, notice_date, description, priority, department, college)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        title.strip(),
+                        category,
+                        notice_date.isoformat(),
+                        description.strip(),
+                        priority,
+                        department,
+                        college,
+                    ),
+                )
+                conn.commit()
+                st.sidebar.success("Notice published successfully!")
+                st.rerun()
+
+# ---------- Notice list ----------
+
+# ---------- Students database (admin only) ----------
+if st.session_state.is_admin:
+    st.subheader("Students Database")
+    student_search = st.text_input("Search students by name, USN, college, branch or semester")
+    cursor.execute(
+        """
+        SELECT name, usn, email, college, branch, semester
+        FROM students
+        WHERE name LIKE ? OR usn LIKE ? OR college LIKE ? OR branch LIKE ? OR semester LIKE ?
+        ORDER BY college, branch, semester, name
+        """,
+        (f"%{student_search}%", f"%{student_search}%", f"%{student_search}%", f"%{student_search}%", f"%{student_search}%"),
+    )
+    student_rows = cursor.fetchall()
+    st.write(f"Showing {len(student_rows)} students")
+    st.dataframe(
+        [
+            {
+                "Name": row[0],
+                "USN": row[1],
+                "Email": row[2],
+                "College": row[3],
+                "Branch": row[4],
+                "Semester": row[5],
+            }
+            for row in student_rows
+        ],
+        width="stretch",
+    )
+
+st.subheader("Latest Notices")
+
+search = st.text_input("Search notices")
+st.write("**Categories**")
+selected_category = st.radio(
+    "Filter by category",
+    ["All", "Exam", "Fees", "Placement", "Government Exams", "Internships", "Hackathons", "Competitions", "Inter-college Fest", "Holiday", "General"],
+    horizontal=True,
+)
+show_saved_only = False
+if st.session_state.student is not None:
+    show_saved_only = st.checkbox("Show my saved notices only")
+
+query = """
+SELECT id, title, category, notice_date, description, priority, department, college
+FROM notices
+WHERE (title LIKE ? OR description LIKE ?)
+"""
+params = [f"%{search}%", f"%{search}%"]
+
+if selected_category != "All":
+    query += " AND category = ?"
+    params.append(selected_category)
+
+if st.session_state.student is not None:
+    query += " AND (department = 'All Departments' OR department = ? OR department IS NULL)"
+    params.append(st.session_state.student[4])
+    query += " AND (college = 'All Colleges' OR college = ? OR college IS NULL)"
+    params.append(st.session_state.student[6])
+
+if show_saved_only and st.session_state.student is not None:
+    query += " AND id IN (SELECT notice_id FROM saved_notices WHERE student_id = ?)"
+    params.append(st.session_state.student[0])
+
+query += " ORDER BY notice_date ASC, id DESC"
+
+cursor.execute(query, params)
+notices = cursor.fetchall()
+
+# Download notices as CSV
+output = io.StringIO()
+writer = csv.writer(output)
+writer.writerow(["Title", "Category", "Date", "Description", "Priority", "Department", "College"])
+for notice_id, title, category, notice_date, description, priority, department, college in notices:
+    writer.writerow([title, category, notice_date, description, priority, department, college])
+
+st.download_button(
+    label="Download notices as CSV",
+    data=output.getvalue(),
+    file_name="college_notices.csv",
+    mime="text/csv",
+)
+
+category_icons = {
+    "Exam": "📝",
+    "Fees": "💰",
+    "Placement": "💼",
+    "Government Exams": "🏛️",
+    "Internships": "🧑‍💻",
+    "Hackathons": "💻",
+    "Competitions": "🏆",
+    "Inter-college Fest": "🎪",
+    "Holiday": "🎉",
+    "General": "📌",
+}
+
+if not notices:
+    st.info("No notices found.")
+else:
+    for notice_id, title, category, notice_date, description, priority, department, college in notices:
+        try:
+            d = datetime.strptime(notice_date, "%Y-%m-%d").date()
+            days_left = (d - today).days
+            if days_left < 0:
+                deadline_text = "Expired"
+            elif days_left == 0:
+                deadline_text = "Today"
+            elif days_left == 1:
+                deadline_text = "Tomorrow"
+            else:
+                deadline_text = f"{days_left} days left"
+        except ValueError:
+            deadline_text = ""
+
+        icon = category_icons.get(category, "📌")
+        message = f"**{icon} {category.upper()}: {title}**\n\nCollege: {college or 'All Colleges'}\n\nDepartment: {department or 'All Departments'}\n\nDate: {notice_date} ({deadline_text})"
+        if description:
+            message += f"\n\n{description}"
+
+        if priority == "Urgent":
+            st.error(message)
+        elif priority == "Important":
+            st.warning(message)
+        else:
+            st.info(message)
+
+        cursor.execute("SELECT COUNT(*) FROM notice_reads WHERE notice_id = ?", (notice_id,))
+        read_count = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM notice_interests WHERE notice_id = ?", (notice_id,))
+        interested_count = cursor.fetchone()[0]
+        st.caption(f"👀 {read_count} students read this • 🙋 {interested_count} students are interested")
+
+        if st.session_state.student is not None:
+            cursor.execute(
+                "SELECT 1 FROM notice_reads WHERE student_id = ? AND notice_id = ?",
+                (st.session_state.student[0], notice_id),
+            )
+            if cursor.fetchone() is None:
+                if st.button(f"✅ Got it, I read this (+5 XP): {title}", key=f"read_{notice_id}"):
+                    cursor.execute(
+                        "INSERT OR IGNORE INTO notice_reads (student_id, notice_id, read_at) VALUES (?, ?, ?)",
+                        (st.session_state.student[0], notice_id, today.isoformat()),
+                    )
+                    conn.commit()
+                    award_xp(st.session_state.student[0], 5)
+                    st.rerun()
+            else:
+                st.caption("✅ You already read this. Smart student behaviour.")
+
+            cursor.execute(
+                "SELECT 1 FROM notice_interests WHERE student_id = ? AND notice_id = ?",
+                (st.session_state.student[0], notice_id),
+            )
+            if cursor.fetchone() is None:
+                if st.button(f"🙋 I'm Interested / Register Interest (+5 XP): {title}", key=f"interest_{notice_id}"):
+                    cursor.execute(
+                        "INSERT OR IGNORE INTO notice_interests (student_id, notice_id) VALUES (?, ?)",
+                        (st.session_state.student[0], notice_id),
+                    )
+                    conn.commit()
+                    award_xp(st.session_state.student[0], 5)
+                    st.rerun()
+            else:
+                st.caption("🙋 You registered interest for this.")
+
+            cursor.execute(
+                "SELECT 1 FROM saved_notices WHERE student_id = ? AND notice_id = ?",
+                (st.session_state.student[0], notice_id),
+            )
+            already_saved = cursor.fetchone() is not None
+            if already_saved:
+                if st.button(f"Remove saved: {title}", key=f"unsave_{notice_id}"):
+                    cursor.execute(
+                        "DELETE FROM saved_notices WHERE student_id = ? AND notice_id = ?",
+                        (st.session_state.student[0], notice_id),
+                    )
+                    conn.commit()
+                    st.rerun()
+            else:
+                if st.button(f"Save notice (+3 XP): {title}", key=f"save_{notice_id}"):
+                    cursor.execute(
+                        "INSERT OR IGNORE INTO saved_notices (student_id, notice_id) VALUES (?, ?)",
+                        (st.session_state.student[0], notice_id),
+                    )
+                    conn.commit()
+                    award_xp(st.session_state.student[0], 3)
+                    st.rerun()
+
+        if st.session_state.is_admin:
+            if st.button(f"Delete: {title}", key=f"delete_{notice_id}"):
+                cursor.execute("DELETE FROM notices WHERE id = ?", (notice_id,))
+                conn.commit()
+                st.success("Notice deleted.")
+                st.rerun()
