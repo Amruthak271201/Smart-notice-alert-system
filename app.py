@@ -1,4 +1,5 @@
 import csv
+import random
 import hashlib
 import io
 import smtplib
@@ -171,6 +172,22 @@ CREATE TABLE IF NOT EXISTS student_progress (
     xp INTEGER DEFAULT 0,
     streak INTEGER DEFAULT 0,
     last_checkin TEXT
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS shoutouts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_name TEXT NOT NULL,
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)
+""")
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS spin_history (
+    student_id INTEGER NOT NULL,
+    spin_date TEXT NOT NULL,
+    reward INTEGER NOT NULL,
+    UNIQUE(student_id, spin_date)
 )
 """)
 cursor.execute("""
@@ -876,6 +893,82 @@ cursor.execute("""
 for dte, ttl, cat in cursor.fetchall():
     st.write(f"- **{dte}** — {ttl} ({cat})")
 
+
+
+# ---------- Fun zone ----------
+st.subheader("🎉 Campus Fun Zone — 2 Minutes, Full Refresh")
+st.write("Study, notices, deadlines... and a little campus masti. Come for fun, stay for the opportunity you almost missed.")
+fun_col1, fun_col2 = st.columns(2)
+with fun_col1:
+    st.write("**🎡 Daily Spin Wheel**")
+    if st.session_state.student is not None:
+        sid_fun = st.session_state.student[0]
+        cursor.execute("SELECT reward FROM spin_history WHERE student_id = ? AND spin_date = ?", (sid_fun, today.isoformat()))
+        spin_row = cursor.fetchone()
+        if spin_row:
+            st.success(f"You already spun today and won +{spin_row[0]} XP. Come back tomorrow, luck is loading...")
+        elif st.button("🎡 Spin for XP"):
+            reward = random.choice([5, 10, 10, 15, 20, 50])
+            cursor.execute("INSERT OR IGNORE INTO spin_history (student_id, spin_date, reward) VALUES (?, ?, ?)", (sid_fun, today.isoformat(), reward))
+            conn.commit()
+            award_xp(sid_fun, reward)
+            st.balloons()
+            st.success(f"🎉 Jackpot energy! You won +{reward} XP")
+            st.rerun()
+    else:
+        st.caption("Login as student to spin daily and win XP.")
+    st.write("**💌 Compliment Generator**")
+    compliments = [
+        "You are the student group chats depend on. 📱",
+        "Your attendance may be low, but your potential is full. 🔥",
+        "Future placement cell is already proud of you. 💼",
+        "You + consistency = unstoppable combo. 🚀",
+        "Today's main character energy is yours. ✨",
+    ]
+    if st.button("Give me a compliment"):
+        st.success(random.choice(compliments))
+with fun_col2:
+    st.write("**😂 Campus Meme Line of the Day**")
+    meme_lines = [
+        "Me: I will study from tomorrow. Tomorrow: bro, same. 😭",
+        "Attendance 74.9% is not a number, it is a horror movie. 👀",
+        "Group project: 1 works, 3 present, 1 disappears. Classic.",
+        "Exam tomorrow, notes today, confidence loading...",
+        "WiFi slow, motivation slower, deadline fastest. ⏰",
+    ]
+    st.info(meme_lines[today.toordinal() % len(meme_lines)])
+    st.write("**🤔 Would You Rather — Campus Edition**")
+    wyr = st.radio("Pick one", ["No 8 AM classes ever", "No assignments ever", "Free canteen food daily", "Exams only MCQ"], key="wyr_radio")
+    if st.session_state.student is not None and st.button("Vote Would You Rather (+2 XP)"):
+        award_xp(st.session_state.student[0], 2)
+        st.success(f"Voted: {wyr}. +2 XP. Campus democracy wins.")
+
+st.write("**💖 Kindness / Shoutout Wall**")
+st.write("Appreciate a friend, thank a teacher, hype your team. Positive campus, strong campus.")
+if st.session_state.student is not None:
+    with st.form("shoutout_form"):
+        shout_msg = st.text_input("Your shoutout", value="Shoutout to my team for finishing the project!")
+        shout_submit = st.form_submit_button("Post Shoutout (+3 XP)")
+        if shout_submit and shout_msg.strip():
+            cursor.execute("INSERT INTO shoutouts (student_name, message, created_at) VALUES (?, ?, ?)", (st.session_state.student[1], shout_msg.strip(), today.isoformat()))
+            conn.commit()
+            award_xp(st.session_state.student[0], 3)
+            st.success("Shoutout posted. +3 XP")
+            st.rerun()
+cursor.execute("SELECT student_name, message FROM shoutouts ORDER BY id DESC LIMIT 5")
+shout_rows = cursor.fetchall()
+if shout_rows:
+    for name, msg in shout_rows:
+        st.write(f"- 💖 **{name}:** {msg}")
+else:
+    st.caption("No shoutouts yet. Be the first kind human today.")
+
+st.write("**🍅 25-Minute Study Timer Challenge**")
+st.write("Pick one subject, phone away, 25 minutes focus. Then 5 minutes break. Small focus, big rank.")
+study_subject = st.text_input("I will study", value="M3 Module 1", key="study_subject")
+if st.button("Start 25-Min Focus Challenge"):
+    st.success(f"Timer started for {study_subject}. Focus mode ON. See you in 25 minutes, topper. 🔥")
+    st.progress(0.0, text="25:00 — focus, no group chat, no reels")
 
 # ---------- Real day-to-day student problems ----------
 st.subheader("🛠️ Real Student Life — Problems We Actually Face")
