@@ -1,17 +1,26 @@
 import csv
 import random
+import re
+import secrets as py_secrets
 import hashlib
 import io
 import smtplib
 import sqlite3
 from email.message import EmailMessage
-from datetime import date, datetime
+from datetime import date, datetime, timezone, timedelta
+
+IST = timezone(timedelta(hours=5, minutes=30))
+def ist_today():
+    return datetime.now(IST).date()
 
 import streamlit as st
 
 st.set_page_config(page_title="Smart Notice Alert System", page_icon="📢", layout="wide")
 
-ADMIN_PASSWORD = "admin123"
+try:
+    ADMIN_PASSWORD = st.secrets["ADMIN_PASSWORD"]
+except Exception:
+    ADMIN_PASSWORD = None
 
 def send_email_alert(recipients, subject, body):
     """Send email alerts using Streamlit secrets. Returns (sent_count, message)."""
@@ -86,6 +95,8 @@ input, textarea, div[data-baseweb="select"] * { color: #0f172a !important; }
 def ai_detect_category_priority(title, description):
     """Simple AI/NLP keyword detection for category and priority."""
     text = f"{title} {description}".lower()
+    def has_phrase(phrase):
+        return re.search(r"\b" + re.escape(phrase) + r"\b", text) is not None
 
     category_keywords = {
         "Government Exams": ["government exam", "ssc", "upsc", "gate", "banking exam", "railway exam", "kpsc", "defence exam"],
@@ -102,7 +113,7 @@ def ai_detect_category_priority(title, description):
     category = "General"
     best_score = 0
     for cat, keywords in category_keywords.items():
-        score = sum(1 for word in keywords if word in text)
+        score = sum(1 for word in keywords if has_phrase(word))
         if score > best_score:
             best_score = score
             category = cat
@@ -110,9 +121,9 @@ def ai_detect_category_priority(title, description):
     urgent_words = ["urgent", "last date", "deadline", "tomorrow", "today", "immediately", "fine"]
     important_words = ["important", "submit", "register", "apply", "meeting", "drive"]
 
-    if any(word in text for word in urgent_words):
+    if any(has_phrase(word) for word in urgent_words):
         priority = "Urgent"
-    elif any(word in text for word in important_words):
+    elif any(has_phrase(word) for word in important_words):
         priority = "Important"
     else:
         priority = "Normal"
@@ -120,8 +131,35 @@ def ai_detect_category_priority(title, description):
     return category, priority
 
 
+try:
+    import bcrypt
+except Exception:
+    bcrypt = None
+
 def hash_password(password):
-    return hashlib.sha256(password.encode()).hexdigest()
+    if bcrypt is not None:
+        return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+    salt = py_secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 310000)
+    return f"pbkdf2${salt.hex()}${digest.hex()}"
+
+def verify_password(password, stored):
+    if not stored:
+        return False
+    if stored.startswith("$2") and bcrypt is not None:
+        try:
+            return bcrypt.checkpw(password.encode(), stored.encode())
+        except Exception:
+            return False
+    if stored.startswith("pbkdf2$"):
+        try:
+            _, salt_hex, digest_hex = stored.split("$")
+            digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), 310000)
+            return py_secrets.compare_digest(digest.hex(), digest_hex)
+        except Exception:
+            return False
+    # Legacy plain SHA-256: verify once, caller upgrades hash after login
+    return py_secrets.compare_digest(hashlib.sha256(password.encode()).hexdigest(), stored)
 
 
 conn = sqlite3.connect("notices.db", check_same_thread=False)
@@ -147,10 +185,19 @@ CREATE TABLE IF NOT EXISTS students (
     password_hash TEXT NOT NULL
 )
 """)
-try:
-    cursor.execute("ALTER TABLE students ADD COLUMN email_alerts INTEGER DEFAULT 1")
-except sqlite3.OperationalError:
-    pass
+for _sql in [
+    "ALTER TABLE students ADD COLUMN email_alerts INTEGER DEFAULT 1",
+    "ALTER TABLE students ADD COLUMN email_verified INTEGER DEFAULT 0",
+    "ALTER TABLE students ADD COLUMN verify_token TEXT",
+    "ALTER TABLE students ADD COLUMN reset_token TEXT",
+    "ALTER TABLE notices ADD COLUMN attachment_name TEXT",
+    "ALTER TABLE notices ADD COLUMN attachment_data BLOB",
+    "ALTER TABLE notices ADD COLUMN attachment_type TEXT",
+]:
+    try:
+        cursor.execute(_sql)
+    except sqlite3.OperationalError:
+        pass
 cursor.execute("""
 CREATE TABLE IF NOT EXISTS departments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -362,52 +409,8 @@ cursor.executemany(
 conn.commit()
 
 
-# Sample student database for exhibition demo
-cursor.execute("SELECT COUNT(*) FROM students")
-if cursor.fetchone()[0] < 120:
-    sample_student_names = [
-        "Aarav Kumar", "Ananya Reddy", "Arjun Sharma", "Bhavya Nair", "Chaitanya Rao",
-        "Deepika Singh", "Divya Menon", "Gaurav Patel", "Harini Krishna", "Ishita Verma",
-        "Karthik Reddy", "Kavya Shetty", "Kiran Kumar", "Lakshmi Prasad", "Manasa Rao",
-        "Naveen Kumar", "Neha Gupta", "Nikhil Sharma", "Pooja Reddy", "Pranav Nair",
-        "Priya Singh", "Rahul Verma", "Rakesh Kumar", "Riya Sharma", "Rohan Patel",
-        "Sahana Rao", "Sanjay Kumar", "Shreya Menon", "Sneha Reddy", "Varun Krishna",
-    ]
-    first_names = ["Aarav", "Ananya", "Arjun", "Bhavya", "Chaitanya", "Deepika", "Divya", "Gaurav", "Harini", "Ishita", "Karthik", "Kavya", "Kiran", "Lakshmi", "Manasa", "Naveen", "Neha", "Nikhil", "Pooja", "Pranav"]
-    last_names = ["Kumar", "Reddy", "Sharma", "Nair", "Rao", "Singh", "Menon", "Patel", "Krishna", "Verma", "Shetty", "Prasad", "Gupta"]
-    sample_students = []
-    for index in range(1, 121):
-        if index <= len(sample_student_names):
-            student_name = sample_student_names[index - 1]
-        else:
-            student_name = f"{first_names[(index - 1) % len(first_names)]} {last_names[(index - 1) % len(last_names)]}"
-        dept_name, dept_code, dept_program = college_departments[(index - 1) % len(college_departments)]
-        college_name = college_list[(index - 1) % len(college_list)][0]
-        sample_students.append((
-            student_name,
-            f"DEMO{index:03d}",
-            f"student{index}@example.com",
-            dept_name,
-            str((index % 8) + 1),
-            hash_password("student123"),
-            college_name,
-        ))
-    cursor.executemany(
-        """
-        INSERT OR IGNORE INTO students (name, usn, email, branch, semester, password_hash, college)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-        sample_students,
-    )
-    conn.commit()
-
-# Give sample students starter XP so leaderboard looks alive in demo
-cursor.execute("SELECT id FROM students ORDER BY id")
-for (sid,) in cursor.fetchall():
-    cursor.execute(
-        "INSERT OR IGNORE INTO student_progress (student_id, xp, streak) VALUES (?, ?, ?)",
-        (sid, (sid * 37) % 450 + 20, (sid % 7) + 1),
-    )
+# Demo accounts removed from live app for security
+cursor.execute("DELETE FROM students WHERE email LIKE '%@example.com' OR usn LIKE 'DEMO%'")
 conn.commit()
 
 cursor.execute("SELECT COUNT(*) FROM notices")
@@ -538,7 +541,7 @@ with st.expander("College Database - Departments"):
 # ---------- Dashboard ----------
 cursor.execute("SELECT title, category, notice_date, description, priority FROM notices")
 all_notices = cursor.fetchall()
-today = date.today()
+today = ist_today()
 
 total_notices = len(all_notices)
 urgent_notices = sum(1 for n in all_notices if n[4] == "Urgent")
@@ -683,7 +686,7 @@ if st.session_state.student is not None:
     # daily missions
     cursor.execute("SELECT COUNT(*) FROM notice_reads WHERE student_id = ? AND read_at = ?", (sid3, today.isoformat()))
     read_today = cursor.fetchone()[0] > 0
-    cursor.execute("SELECT COUNT(*) FROM quiz_attempts WHERE student_id = ? AND attempt_date = ?", (sid3, today.isoformat()))
+    cursor.execute("SELECT COUNT(*) FROM quiz_attempts WHERE student_id = ? AND quiz_date = ?", (sid3, today.isoformat()))
     quiz_today = cursor.fetchone()[0] > 0
     missions = [
         ("🔥 Daily check-in", last3 == today.isoformat(), "+10 XP"),
@@ -748,6 +751,53 @@ with st.expander("🔬 Why this works — research behind the project"):
     st.write("So here XP is earned only for useful actions: daily check-in, marking notices as read, and saving opportunities. Funny nudges bring students back, but the real value is never missing exams, fees, internships, hackathons and fests.")
     st.write("References: Smirani & Yamani (2024), Electronic Journal of e-Learning; Sailer & Homner (2020), gamification meta-analysis; research on notification fatigue and targeted deadline reminders in higher education.")
 
+
+
+with st.expander("🤖 AI Classifier Lab — Keyword vs TF-IDF (project report result)"):
+    st.write("Labelled mini-dataset comparison. Keyword method is the live detector; TF-IDF centroid is the trained baseline. For the final report, expand this labelled set and also try TF-IDF + Logistic Regression with scikit-learn.")
+    labelled = [
+        ("Exam fee last date tomorrow", "Fees"), ("Semester exam timetable released", "Exam"),
+        ("Internal assessment timetable", "Exam"), ("Latest library rules", "General"),
+        ("Define your project title", "General"), ("AI internship applications open", "Internships"),
+        ("National hackathon registration", "Hackathons"), ("Placement drive for final year", "Placement"),
+        ("GATE government exam notification", "Government Exams"), ("Inter-college fest auditions", "Inter-college Fest"),
+        ("Coding competition finals", "Competitions"), ("College holiday tomorrow", "Holiday"),
+        ("Scholarship fee documents submit", "Fees"), ("Mock interview placement training", "Placement"),
+        ("Data science intern stipend", "Internships"), ("Practical exam schedule", "Exam"),
+    ]
+    import math
+    from collections import Counter, defaultdict
+    def tokens(t):
+        return re.findall(r"[a-z]+", t.lower())
+    docs = [tokens(t) for t, _ in labelled]
+    df = Counter()
+    for d in docs:
+        df.update(set(d))
+    def tfidf(d):
+        c = Counter(d); total = max(len(d), 1)
+        return {w: (n / total) * (math.log((1 + len(docs)) / (1 + df[w])) + 1) for w, n in c.items()}
+    centroids = defaultdict(Counter); counts = Counter()
+    for (text_label, label), d in zip(labelled, docs):
+        counts[label] += 1
+        for w, v in tfidf(d).items():
+            centroids[label][w] += v
+    for label in centroids:
+        for w in centroids[label]:
+            centroids[label][w] /= counts[label]
+    def tfidf_predict(text_label):
+        vec = tfidf(tokens(text_label)); best, best_score = "General", -1
+        for label, cent in centroids.items():
+            score = sum(vec.get(w, 0) * cent.get(w, 0) for w in vec)
+            if score > best_score:
+                best, best_score = label, score
+        return best
+    kw_correct = sum(1 for t, y in labelled if ai_detect_category_priority(t, "")[0] == y)
+    tf_correct = sum(1 for t, y in labelled if tfidf_predict(t) == y)
+    st.write(f"Keyword detector: **{kw_correct}/{len(labelled)} = {kw_correct/len(labelled)*100:.1f}%**")
+    st.write(f"TF-IDF centroid: **{tf_correct}/{len(labelled)} = {tf_correct/len(labelled)*100:.1f}%**")
+    test_text = st.text_input("Try a notice title", value="Internal assessment timetable", key="clf_test")
+    if test_text:
+        st.write(f"Keyword: **{ai_detect_category_priority(test_text, '')}** • TF-IDF: **{tfidf_predict(test_text)}**")
 
 # ---------- Admin login ----------
 # ---------- Student accounts ----------
@@ -843,13 +893,18 @@ st.write("What should college announce more?")
 poll_options = ["Internships", "Hackathons", "Government Exams", "Inter-college Fests", "Placement Drives"]
 poll_choice = st.radio("Vote", poll_options, key="campus_poll")
 if st.session_state.student is not None and st.button("Vote in Poll (+2 XP)"):
+    cursor.execute("SELECT 1 FROM poll_votes WHERE student_id = ? AND poll_date = ?", (st.session_state.student[0], today.isoformat()))
+    already_voted = cursor.fetchone() is not None
     cursor.execute(
         "INSERT OR REPLACE INTO poll_votes (student_id, poll_date, choice) VALUES (?, ?, ?)",
         (st.session_state.student[0], today.isoformat(), poll_choice),
     )
     conn.commit()
-    award_xp(st.session_state.student[0], 2)
-    st.success("Vote counted. Democracy, but make it campus. 🗳️")
+    if already_voted:
+        st.info("Vote updated. XP is given only for your first vote today.")
+    else:
+        award_xp(st.session_state.student[0], 2)
+        st.success("Vote counted. +2 XP. Democracy, but make it campus. 🗳️")
     st.rerun()
 cursor.execute("SELECT choice, COUNT(*) FROM poll_votes GROUP BY choice")
 poll_data = {r[0]: r[1] for r in cursor.fetchall()}
@@ -940,7 +995,9 @@ with fun_col2:
     st.write("**🤔 Would You Rather — Campus Edition**")
     wyr = st.radio("Pick one", ["No 8 AM classes ever", "No assignments ever", "Free canteen food daily", "Exams only MCQ"], key="wyr_radio")
     if st.session_state.student is not None and st.button("Vote Would You Rather (+2 XP)"):
-        award_xp(st.session_state.student[0], 2)
+        if not st.session_state.get("wyr_voted_today"):
+            award_xp(st.session_state.student[0], 2)
+            st.session_state.wyr_voted_today = True
         st.success(f"Voted: {wyr}. +2 XP. Campus democracy wins.")
 
 st.write("**💖 Kindness / Shoutout Wall**")
@@ -1120,7 +1177,7 @@ for r in cursor.fetchall():
 
 st.sidebar.header("Student Account")
 if st.session_state.student is None:
-    login_tab, register_tab = st.sidebar.tabs(["Student Login", "Register"])
+    login_tab, register_tab, verify_tab = st.sidebar.tabs(["Student Login", "Register", "Verify / Reset"])
 
     with login_tab:
         with st.form("student_login_form"):
@@ -1129,10 +1186,14 @@ if st.session_state.student is None:
             login_submitted = st.form_submit_button("Login as Student")
             if login_submitted:
                 cursor.execute(
-                    "SELECT id, name, usn, email, branch, semester, college FROM students WHERE email = ? AND password_hash = ?",
-                    (login_email.strip().lower(), hash_password(login_password)),
+                    "SELECT id, name, usn, email, branch, semester, college, password_hash FROM students WHERE email = ?",
+                    (login_email.strip().lower(),),
                 )
-                student = cursor.fetchone()
+                row = cursor.fetchone()
+                student = row[:7] if row and verify_password(login_password, row[7]) else None
+                if student and not (row[7].startswith("$2") or row[7].startswith("pbkdf2$")):
+                    cursor.execute("UPDATE students SET password_hash = ? WHERE id = ?", (hash_password(login_password), student[0]))
+                    conn.commit()
                 if student:
                     st.session_state.student = student
                     st.rerun()
@@ -1175,10 +1236,41 @@ if st.session_state.student is None:
                                 reg_college,
                             ),
                         )
+                        token = py_secrets.token_urlsafe(24)
+                        cursor.execute("UPDATE students SET verify_token = ? WHERE email = ?", (token, reg_email.strip().lower()))
                         conn.commit()
-                        st.success("Account created. Now login from Student Login tab.")
+                        send_email_alert([reg_email.strip().lower()], "Verify your Smart Notice account", f"Welcome {reg_name.strip()}!\n\nYour verification code is:\n{token}\n\nOpen the app, go to Student Account > Verify / Reset, and paste this code.")
+                        st.success("Account created. Check your email for a verification code, then verify and login.")
                     except sqlite3.IntegrityError:
                         st.error("This USN or email is already registered. Please login.")
+    with verify_tab:
+        st.write("**Verify email**")
+        v_email = st.text_input("Your email", key="verify_email")
+        v_code = st.text_input("Verification code from email", key="verify_code")
+        if st.button("Verify My Email"):
+            cursor.execute("UPDATE students SET email_verified = 1, verify_token = NULL WHERE email = ? AND verify_token = ?", (v_email.strip().lower(), v_code.strip()))
+            conn.commit()
+            st.success("Email verified." if cursor.rowcount else "Code did not match. Check your email.")
+        st.divider()
+        st.write("**Forgot password?**")
+        r_email = st.text_input("Registered email", key="reset_email")
+        if st.button("Email Me a Reset Code"):
+            token = py_secrets.token_urlsafe(24)
+            cursor.execute("UPDATE students SET reset_token = ? WHERE email = ?", (token, r_email.strip().lower()))
+            conn.commit()
+            if cursor.rowcount:
+                send_email_alert([r_email.strip().lower()], "Smart Notice password reset code", f"Your password reset code is:\n{token}\n\nIf you did not request this, ignore this email.")
+            st.info("If that email is registered, a reset code has been sent.")
+        reset_code = st.text_input("Reset code", key="reset_code")
+        new_password = st.text_input("New password", type="password", key="new_password")
+        if st.button("Set New Password"):
+            if len(new_password) < 8:
+                st.error("Use at least 8 characters.")
+            else:
+                cursor.execute("UPDATE students SET password_hash = ?, reset_token = NULL WHERE email = ? AND reset_token = ?", (hash_password(new_password), r_email.strip().lower(), reset_code.strip()))
+                conn.commit()
+                st.success("Password updated. Login now." if cursor.rowcount else "Reset code did not match.")
+
 else:
     student_id, student_name, student_usn, student_email, student_branch, student_semester, student_college = st.session_state.student
     st.sidebar.success(f"Welcome, {student_name}")
@@ -1202,12 +1294,14 @@ st.sidebar.header("Admin Login")
 if not st.session_state.is_admin:
     password = st.sidebar.text_input("Admin password", type="password")
     if st.sidebar.button("Login as Admin"):
-        if password == ADMIN_PASSWORD:
+        if ADMIN_PASSWORD and py_secrets.compare_digest(password, ADMIN_PASSWORD):
             st.session_state.is_admin = True
             st.rerun()
         else:
             st.sidebar.error("Wrong password.")
     st.sidebar.info("Students can view, search and filter notices. Only admin can add or delete notices.")
+    if not ADMIN_PASSWORD:
+        st.sidebar.warning("Admin login is disabled until ADMIN_PASSWORD is set in Streamlit secrets.")
 else:
     st.sidebar.success("Logged in as Admin")
     if st.sidebar.button("Logout"):
@@ -1244,7 +1338,7 @@ else:
             "Category",
             ["AI Auto Detect", "Exam", "Fees", "Placement", "Government Exams", "Internships", "Hackathons", "Competitions", "Inter-college Fest", "Holiday", "General"]
         )
-        notice_date = st.date_input("Notice date", value=date.today())
+        notice_date = st.date_input("Notice date", value=ist_today())
         description = st.text_area("Description")
         priority = st.selectbox("Priority", ["AI Auto Detect", "Urgent", "Important", "Normal"])
         department = st.selectbox(
@@ -1255,6 +1349,7 @@ else:
             "Target college",
             ["All Colleges"] + [college_item[0] for college_item in college_list]
         )
+        attachment = st.file_uploader("Attach PDF or image (optional)", type=["pdf", "png", "jpg", "jpeg"])
         submitted = st.form_submit_button("Publish Notice")
 
         if submitted:
@@ -1269,8 +1364,8 @@ else:
                 cursor.execute(
                     """
                     INSERT INTO notices
-                    (title, category, notice_date, description, priority, department, college)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (title, category, notice_date, description, priority, department, college, attachment_name, attachment_data, attachment_type)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         title.strip(),
@@ -1280,6 +1375,9 @@ else:
                         priority,
                         department,
                         college,
+                        attachment.name if attachment else None,
+                        attachment.getvalue() if attachment else None,
+                        attachment.type if attachment else None,
                     ),
                 )
                 conn.commit()
@@ -1335,6 +1433,39 @@ if st.session_state.is_admin:
         ],
         width="stretch",
     )
+
+
+    st.subheader("✏️ Edit a Notice")
+    cursor.execute("SELECT id, title FROM notices ORDER BY notice_date DESC, id DESC")
+    edit_options = cursor.fetchall()
+    if edit_options:
+        edit_id = st.selectbox("Choose notice to edit", [r[0] for r in edit_options], format_func=lambda x: dict(edit_options)[x])
+        cursor.execute("SELECT title, category, notice_date, description, priority FROM notices WHERE id = ?", (edit_id,))
+        e_title, e_cat, e_date, e_desc, e_pri = cursor.fetchone()
+        with st.form("edit_notice_form"):
+            new_title = st.text_input("Title", value=e_title)
+            new_desc = st.text_area("Description", value=e_desc or "")
+            new_priority = st.selectbox("Priority", ["Urgent", "Important", "Normal"], index=["Urgent", "Important", "Normal"].index(e_pri) if e_pri in ["Urgent", "Important", "Normal"] else 2)
+            if st.form_submit_button("Save Notice Changes"):
+                cursor.execute("UPDATE notices SET title = ?, description = ?, priority = ? WHERE id = ?", (new_title.strip(), new_desc.strip(), new_priority, edit_id))
+                conn.commit()
+                st.success("Notice updated.")
+                st.rerun()
+    st.subheader("🚨 Urgent Notices — Who Has Not Read?")
+    cursor.execute("""
+        SELECT n.title, s.name, s.usn, s.email, s.college, s.branch
+        FROM notices n CROSS JOIN students s
+        LEFT JOIN notice_reads r ON r.notice_id = n.id AND r.student_id = s.id
+        WHERE n.priority = 'Urgent' AND r.student_id IS NULL
+        ORDER BY n.notice_date, s.name
+    """)
+    unread_rows = cursor.fetchall()
+    st.write(f"{len(unread_rows)} unread urgent-notice records")
+    if unread_rows:
+        st.dataframe([{"Notice": r[0], "Student": r[1], "USN": r[2], "Email": r[3], "College": r[4], "Branch": r[5]} for r in unread_rows], width="stretch")
+        out = io.StringIO(); w = csv.writer(out)
+        w.writerow(["Notice", "Student", "USN", "Email", "College", "Branch"]); w.writerows(unread_rows)
+        st.download_button("Download unread urgent report CSV", out.getvalue(), "unread_urgent_report.csv", "text/csv")
 
 st.subheader("Latest Notices")
 
@@ -1437,6 +1568,10 @@ else:
         cursor.execute("SELECT COUNT(*) FROM notice_interests WHERE notice_id = ?", (notice_id,))
         interested_count = cursor.fetchone()[0]
         st.caption(f"👀 {read_count} students read this • 🙋 {interested_count} students are interested")
+        cursor.execute("SELECT attachment_name, attachment_data, attachment_type FROM notices WHERE id = ?", (notice_id,))
+        att = cursor.fetchone()
+        if att and att[0] and att[1]:
+            st.download_button(f"📎 Download {att[0]}", att[1], att[0], att[2] or "application/octet-stream", key=f"att_{notice_id}")
 
         if st.session_state.student is not None:
             cursor.execute(
