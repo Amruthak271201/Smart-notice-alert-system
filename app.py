@@ -541,6 +541,7 @@ st.markdown("""
 <p>Akash Institute of Engineering and Technology, Devanahalli</p>
 <p>Exams • Fees • Placements • Government Exams • Internships • Hackathons • Competitions • Inter-college Fests</p>
 <p><b>Notices, grades, skills, resume, comeback — be the main character of your campus life.</b></p>
+<p style="font-size:20px;font-weight:900">✨ Created by Amrutha ✨</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -1528,12 +1529,23 @@ else:
 st.sidebar.divider()
 st.sidebar.header("Admin Login")
 if not st.session_state.is_admin:
+    import time as _time
+    _locked_until = st.session_state.get("admin_locked_until", 0)
+    if _time.time() < _locked_until:
+        st.sidebar.error("Too many wrong tries. Admin login locked for 5 minutes.")
     password = st.sidebar.text_input("Admin password", type="password")
     if st.sidebar.button("Login as Admin"):
-        if ADMIN_PASSWORD and py_secrets.compare_digest(password, ADMIN_PASSWORD):
+        if _time.time() < _locked_until:
+            st.sidebar.error("Locked. Try again after 5 minutes.")
+        elif ADMIN_PASSWORD and len(ADMIN_PASSWORD) >= 12 and py_secrets.compare_digest(password, ADMIN_PASSWORD):
             st.session_state.is_admin = True
+            st.session_state.admin_failed = 0
             st.rerun()
         else:
+            st.session_state.admin_failed = st.session_state.get("admin_failed", 0) + 1
+            if st.session_state.admin_failed >= 5:
+                st.session_state.admin_locked_until = _time.time() + 300
+                st.session_state.admin_failed = 0
             st.sidebar.error("Wrong password.")
     st.sidebar.info("Students can view, search and filter notices. Only admin can add or delete notices.")
     if not ADMIN_PASSWORD:
