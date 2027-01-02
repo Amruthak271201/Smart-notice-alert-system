@@ -14,8 +14,10 @@ def ist_today():
     return datetime.now(IST).date()
 
 import streamlit as st
+import streamlit.components.v1 as components
+import json
 
-st.set_page_config(page_title="Smart Notice Alert System", page_icon="📢", layout="wide")
+st.set_page_config(page_title="Main Character Campus", page_icon="📢", layout="wide")
 
 try:
     ADMIN_PASSWORD = st.secrets["ADMIN_PASSWORD"]
@@ -162,7 +164,19 @@ def verify_password(password, stored):
     return py_secrets.compare_digest(hashlib.sha256(password.encode()).hexdigest(), stored)
 
 
-conn = sqlite3.connect("notices.db", check_same_thread=False)
+# Hosted database: Turso/libSQL when secrets are set, local SQLite fallback for development
+try:
+    TURSO_URL = st.secrets["TURSO_DATABASE_URL"]
+    TURSO_TOKEN = st.secrets["TURSO_AUTH_TOKEN"]
+except Exception:
+    TURSO_URL = None
+    TURSO_TOKEN = None
+
+if TURSO_URL and TURSO_TOKEN:
+    import libsql
+    conn = libsql.connect(database=TURSO_URL, auth_token=TURSO_TOKEN)
+else:
+    conn = sqlite3.connect("notices.db", check_same_thread=False)
 cursor = conn.cursor()
 cursor.execute("""
 CREATE TABLE IF NOT EXISTS notices (
@@ -196,7 +210,7 @@ for _sql in [
 ]:
     try:
         cursor.execute(_sql)
-    except sqlite3.OperationalError:
+    except Exception:
         pass
 cursor.execute("""
 CREATE TABLE IF NOT EXISTS departments (
@@ -507,10 +521,10 @@ if "student" not in st.session_state:
 
 st.markdown("""
 <div class="hero">
-<h1>📢 Smart Notice Alert System</h1>
+<h1>✨ Main Character Campus</h1>
 <p>Akash Institute of Engineering and Technology, Devanahalli</p>
 <p>Exams • Fees • Placements • Government Exams • Internships • Hackathons • Competitions • Inter-college Fests</p>
-<p><b>Never miss an opportunity again.</b></p>
+<p><b>Notices, grades, skills, resume, comeback — be the main character of your campus life.</b></p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -566,6 +580,212 @@ col2.metric("Urgent Notices", urgent_notices)
 col3.metric("Next 7 Days", upcoming_notices)
 col4.metric("Registered Students", registered_students)
 col5.metric("Colleges", total_colleges)
+
+
+# ---------- User-friendly start here ----------
+st.subheader("👋 Start Here — 3 Easy Steps")
+s1,s2,s3 = st.columns(3)
+s1.markdown('<div class="card">1️⃣<br><b>Register</b><br>Sidebar → Register<br>1 minute only</div>', unsafe_allow_html=True)
+s2.markdown('<div class="card">2️⃣<br><b>Enable Alerts</b><br>Tap Enable Phone Alerts<br>Urgent will ring</div>', unsafe_allow_html=True)
+s3.markdown('<div class="card">3️⃣<br><b>Daily Check-in</b><br>Study, code, apply, walk<br>Build your streak</div>', unsafe_allow_html=True)
+st.caption("New student? Do only Step 1 today. No confusion, no payment, no spam.")
+
+# ---------- Phone alarm-style urgent alert ----------
+st.subheader("🚨 Urgent Notice Alarm")
+urgent_titles = [n[0] for n in all_notices if n[4] == "Urgent"][:3]
+if urgent_notices:
+    st.error(f"⏰ {urgent_notices} URGENT notice(s) need attention: " + " • ".join(urgent_titles))
+else:
+    st.success("No urgent notices right now. Peaceful campus. 😌")
+st.caption("Tap Enable Phone Alerts once. Your phone/browser will ask permission. Then urgent notices can ring like an alarm, vibrate, and show a notification while this app is open.")
+alarm_payload = json.dumps({"count": urgent_notices, "titles": urgent_titles})
+components.html(f"""
+<div style="font-family:sans-serif;display:flex;gap:10px;flex-wrap:wrap">
+  <button id="enableBtn" style="background:#e11d48;color:white;border:0;padding:14px 18px;border-radius:14px;font-size:16px;font-weight:700;cursor:pointer">🔔 Enable Phone Alerts</button>
+  <button id="testBtn" style="background:#111827;color:white;border:0;padding:14px 18px;border-radius:14px;font-size:16px;font-weight:700;cursor:pointer">⏰ Test Alarm</button>
+  <button id="stopBtn" style="background:white;color:#111827;border:2px solid #111827;padding:14px 18px;border-radius:14px;font-size:16px;font-weight:700;cursor:pointer">Stop</button>
+</div>
+<p id="msg" style="font-family:sans-serif;color:#374151"></p>
+<script>
+const data = {alarm_payload};
+let ctx=null, timer=null, enabled=false;
+function beep(){{
+  try{{
+    ctx = ctx || new (window.AudioContext||window.webkitAudioContext)();
+    const o=ctx.createOscillator(), g=ctx.createGain();
+    o.type='sine'; o.frequency.value=880; g.gain.value=0.25;
+    o.connect(g); g.connect(ctx.destination); o.start();
+    setTimeout(()=>{{o.frequency.value=660;}},180);
+    setTimeout(()=>o.stop(),360);
+  }}catch(e){{}}
+  if(navigator.vibrate) navigator.vibrate([300,120,300,120,500]);
+}}
+function ring(times=5){{
+  stopRing(); let n=0; beep();
+  timer=setInterval(()=>{{ n++; if(n>=times) stopRing(); else beep(); }},700);
+}}
+function stopRing(){{ if(timer) clearInterval(timer); timer=null; if(navigator.vibrate) navigator.vibrate(0); }}
+function notify(){{
+  const body = data.count ? data.titles.join(' • ') : 'No urgent notices right now.';
+  if('Notification' in window && Notification.permission==='granted'){{
+    new Notification('🚨 Smart Notice Alert', {{body: body, tag:'smart-notice-urgent'}});
+  }}
+}}
+document.getElementById('enableBtn').onclick = async () => {{
+  enabled=true;
+  if('Notification' in window && Notification.permission==='default') await Notification.requestPermission();
+  document.getElementById('msg').textContent = 'Alerts enabled. Urgent notices will ring while this app is open.';
+  if(data.count>0) {{ ring(5); notify(); }}
+}};
+document.getElementById('testBtn').onclick = () => {{ ring(5); notify(); }};
+document.getElementById('stopBtn').onclick = stopRing;
+</script>
+""", height=120)
+
+
+# ---------- Real job market + comeback tracker ----------
+st.subheader("💼 Real Job Market Reality — Why This App Exists")
+st.write("For students who feel stuck, back-year students, and freshers restarting. Real data, no fake motivation.")
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Youth unemployment", "14.7%", "ages 15-29, Oct 2026")
+m2.metric("Urban youth", "18.3%", "cities, Oct 2026")
+m3.metric("AI/ML hiring", "+29%", "Naukri, 2026")
+m4.metric("Fresher hiring", "+8%", "Naukri, 2026")
+st.caption("Sources: PLFS Monthly Bulletin Oct 2026 (MoSPI) and Naukri JobSpeak Year-End 2026. IT services hiring was flat/down while AI/ML grew — skills matter more than only a degree.")
+st.warning("LinkedIn tip: 'Entry level' filter alone shows many senior jobs. Always search with words: fresher, graduate trainee, junior, associate software engineer, intern.")
+role = st.selectbox("I want to become", ["AI Engineer", "Data Analyst", "Software Engineer", "ML Engineer"], key="dream_role")
+st.code(f'LinkedIn / Naukri search: "{role}" fresher OR "graduate trainee" OR junior OR intern Bengaluru', language="text")
+st.write("**🔁 Comeback Tracker — today’s small step**")
+c1, c2, c3, c4 = st.columns(4)
+done_study = c1.checkbox("Studied 30 min")
+done_code = c2.checkbox("Coded / project")
+done_apply = c3.checkbox("Applied / saved 1 opportunity")
+done_health = c4.checkbox("Walk / workout")
+comeback_score = sum([done_study, done_code, done_apply, done_health]) * 25
+st.progress(comeback_score / 100, text=f"Comeback score today: {comeback_score}%")
+if comeback_score == 100:
+    st.success("Full comeback day. This is how years change. 🔥")
+elif comeback_score > 0:
+    st.info("Started. That counts. One more small step today.")
+else:
+    st.write("No shame. Restart with just 10 minutes.")
+
+
+# ---------- Free grades + skills tracker ----------
+st.subheader("🎓 Free Grade & Skill Tracker — ₹0 Roadmap")
+st.write("No paid course needed to start. Track backlogs, grades and job skills here. Free resources only.")
+g1, g2 = st.columns(2)
+with g1:
+    st.write("**📚 Grade / Backlog Tracker**")
+    backlog_subject = st.text_input("Backlog / weak subject", placeholder="Example: M3, TOC", key="backlog_subject")
+    target_marks = st.slider("Target marks", 40, 100, 70, key="target_marks")
+    studied_today = st.checkbox("Studied this subject today (30 min)")
+    pyq_done = st.checkbox("Solved previous-year questions")
+    formula_done = st.checkbox("Revised formulas / key points")
+    grade_score = sum([studied_today, pyq_done, formula_done]) * 33 + (1 if studied_today and pyq_done and formula_done else 0)
+    st.progress(min(grade_score,100)/100, text=f"Grade progress today: {min(grade_score,100)}% → target {target_marks} marks")
+with g2:
+    st.write("**🧑‍💻 Job Skill Tracker (Free)**")
+    skill = st.selectbox("Skill this week", ["Python", "SQL", "DSA", "Data Analytics", "Machine Learning", "Git & GitHub", "English Speaking"], key="free_skill")
+    skill_hours = st.number_input("Hours studied this week", min_value=0.0, max_value=40.0, value=0.0, step=0.5, key="skill_hours")
+    built_something = st.checkbox("Built / coded something, not only watched videos")
+    st.progress(min(skill_hours/10,1.0), text=f"{skill}: {skill_hours}/10 hours this week")
+    if built_something:
+        st.success("Builder mode ON. Projects beat certificates.")
+st.write("**🆓 Free roadmap**")
+st.write("- Python: freeCodeCamp / CS50P • SQL: SQLBolt • DSA: Striver sheet (free) • ML: Andrew Ng free previews + Kaggle Learn • Git: GitHub Skills • English: daily speaking practice in this app")
+st.caption("Rule: 2-3 hours/day. 1 hour subject/backlog + 1 hour skill + 30 min project/English. Consistency > paid courses.")
+
+
+# ---------- Resume builder + real domains database ----------
+st.subheader("📄 Resume Builder + Real Domains Database")
+domains_db = {
+    "AI / ML": {"roles": "AI Engineer, ML Engineer, Data Scientist", "skills": "Python, SQL, ML, Deep Learning, Git", "free": "Kaggle Learn, Andrew Ng, fast.ai", "project": "Main Character Campus, prediction app"},
+    "Data Analytics": {"roles": "Data Analyst, BI Analyst", "skills": "Excel, SQL, Python, Power BI/Tableau", "free": "SQLBolt, Kaggle, Maven Analytics free", "project": "Sales dashboard, student performance analysis"},
+    "Web Development": {"roles": "Frontend, Backend, Full-stack Developer", "skills": "HTML, CSS, JavaScript, React, Node/Python", "free": "freeCodeCamp, The Odin Project", "project": "College notice website, portfolio site"},
+    "Cloud / DevOps": {"roles": "Cloud Associate, DevOps Trainee", "skills": "Linux, AWS/Azure basics, Docker, Git", "free": "AWS Skill Builder free, Microsoft Learn", "project": "Deploy app on cloud with CI/CD"},
+    "Cyber Security": {"roles": "SOC Analyst, Security Trainee", "skills": "Networking, Linux, Python, SIEM basics", "free": "TryHackMe free rooms, Cisco NetAcad", "project": "Password strength checker, log analyzer"},
+    "Government Exams": {"roles": "SSC, Banking, Railways, State PSC", "skills": "Aptitude, Reasoning, English, GK", "free": "Official notifications, previous papers", "project": "Daily mock tracker in this app"},
+}
+domain = st.selectbox("Choose your domain", list(domains_db.keys()), key="domain_choice")
+d = domains_db[domain]
+st.write(f"**Roles:** {d['roles']}")
+st.write(f"**Skills needed:** {d['skills']}")
+st.write(f"**Free learning:** {d['free']}")
+st.write(f"**Project idea:** {d['project']}")
+with st.form("resume_form"):
+    r_name = st.text_input("Full name")
+    r_role = st.text_input("Target role", value=d['roles'].split(',')[0])
+    r_email = st.text_input("Email")
+    r_phone = st.text_input("Phone")
+    r_college = st.text_input("College", value="Akash Institute of Engineering and Technology, Devanahalli")
+    r_degree = st.text_input("Degree", value="B.E. Artificial Intelligence and Data Science")
+    r_skills = st.text_area("Skills (comma separated)", value=d['skills'])
+    r_project = st.text_area("Project", value="Main Character Campus — Python, Streamlit, SQLite. Urgent alerts, email alerts, student tracking, comeback tracker.")
+    r_github = st.text_input("GitHub link")
+    make_resume = st.form_submit_button("Build My Resume")
+if make_resume:
+    resume_text = f"""{r_name}
+{r_role}
+Email: {r_email} | Phone: {r_phone}
+GitHub: {r_github}
+
+EDUCATION
+{r_degree}
+{r_college}
+
+SKILLS
+{r_skills}
+
+PROJECT
+{r_project}
+
+DOMAIN FOCUS
+{domain}: {d['roles']}
+Free learning path followed: {d['free']}
+"""
+    st.text_area("Your resume (copy / download)", resume_text, height=320)
+    st.download_button("Download Resume (.txt)", resume_text, file_name="resume.txt", mime="text/plain")
+    st.success("Resume ready. Next: add real project links and apply daily.")
+
+
+# ---------- Main Character Campus ideas board ----------
+st.subheader("💡 Build Ideas — Main Character Campus")
+ideas = [
+    ("🚨 Urgent Alarm", "Phone-style ring + vibrate for urgent notices", "Built"),
+    ("🔁 Comeback Mode", "Back-year / restart students daily score", "Built"),
+    ("🎓 Grade Tracker", "Backlog subjects, target marks, PYQ checklist", "Built"),
+    ("🧑‍💻 Skill Tracker", "Free roadmap, hours, project proof", "Built"),
+    ("📄 Resume Builder", "Domain-based resume download", "Built"),
+    ("💼 Job Reality", "Real unemployment + Naukri/LinkedIn data", "Built"),
+    ("👥 Study Buddy Match", "Match by subject, semester, goal", "Next"),
+    ("🏆 College Leaderboard", "Streaks, XP, comeback champions", "Next"),
+    ("📱 WhatsApp Alerts", "Urgent notice on WhatsApp", "Next"),
+    ("🤖 AI Study Plan", "Personal plan from backlog + target date", "Next"),
+    ("💸 Free vs Pro", "Free for students, Pro for colleges/admin reports", "Business"),
+    ("🏫 Sell to Colleges", "Admin dashboard, read tracking, reports", "Business"),
+]
+for title, desc, status in ideas:
+    st.write(f"**{title}** — {desc}  •  _{status}_")
+st.caption("Built by Amrutha, for students restarting. Main character energy, real tracking.")
+
+
+# ---------- Why should I use this app? ----------
+st.subheader("🤔 Why should I use Main Character Campus?")
+st.write("**Because college life is chaos, and this app keeps you in control — free.**")
+w1,w2,w3 = st.columns(3)
+w1.markdown('<div class="card">🚨<br><b>Never miss urgent</b><br>Exam, fees, placement alerts ring like an alarm</div>', unsafe_allow_html=True)
+w2.markdown('<div class="card">🔁<br><b>Comeback daily</b><br>Backlogs, grades, skills tracked in small steps</div>', unsafe_allow_html=True)
+w3.markdown('<div class="card">💼<br><b>Real job ready</b><br>Resume, domains, free roadmap, real market data</div>', unsafe_allow_html=True)
+st.write("Other apps show notices. **Main Character Campus helps you restart, track, and become job-ready — without paying ₹1.**")
+st.success("For the student who feels behind: you are not late. You are the main character. Start today.")
+
+
+st.write("**Instagram / YouTube vs Main Character Campus**")
+st.write("- Insta/YouTube: watch motivation, scroll, forget tomorrow")
+st.write("- Main Character Campus: your notices, your backlog, your skill hours, your resume, your daily score — tracked")
+st.write("- Content gives information. This app gives action + tracking + alarm.")
+st.caption("Watch less. Do one small step. Track it. Repeat.")
 
 st.subheader("🔥 Student Dashboard")
 st.write("Your daily campus feed: deadlines, opportunities and trending categories.")
@@ -1241,7 +1461,7 @@ if st.session_state.student is None:
                         conn.commit()
                         send_email_alert([reg_email.strip().lower()], "Verify your Smart Notice account", f"Welcome {reg_name.strip()}!\n\nYour verification code is:\n{token}\n\nOpen the app, go to Student Account > Verify / Reset, and paste this code.")
                         st.success("Account created. Check your email for a verification code, then verify and login.")
-                    except sqlite3.IntegrityError:
+                    except Exception:
                         st.error("This USN or email is already registered. Please login.")
     with verify_tab:
         st.write("**Verify email**")
@@ -1311,7 +1531,7 @@ else:
     st.sidebar.header("📧 Email Alerts")
     test_email = st.sidebar.text_input("Send test email to", value="")
     if st.sidebar.button("Send Test Email Alert"):
-        sent, message = send_email_alert([test_email.strip()], "Smart Notice Alert System - Test Email", "Hello! Email alerts are working for Smart Notice Alert System.\n\nOpen the app: https://smart-notice-amrutha.streamlit.app")
+        sent, message = send_email_alert([test_email.strip()], "Main Character Campus - Test Email", "Hello! Email alerts are working for Main Character Campus.\n\nOpen the app: https://smart-notice-amrutha.streamlit.app")
         if sent:
             st.sidebar.success(message)
         else:
@@ -1325,7 +1545,7 @@ else:
             ORDER BY notice_date ASC LIMIT 10
         """)
         lines = [f"- {r[2]} | {r[1]} | {r[0]} | {r[3]}" for r in cursor.fetchall()]
-        body = "Good morning student!\n\nYour daily campus update from Smart Notice Alert System:\n\n" + ("\n".join(lines) if lines else "No deadlines in the next 7 days.") + "\n\nProtect your streak: open the app, check in, read one notice.\nhttps://smart-notice-amrutha.streamlit.app"
+        body = "Good morning student!\n\nYour daily campus update from Main Character Campus:\n\n" + ("\n".join(lines) if lines else "No deadlines in the next 7 days.") + "\n\nProtect your streak: open the app, check in, read one notice.\nhttps://smart-notice-amrutha.streamlit.app"
         sent, message = send_email_alert(digest_recipients, "📰 Daily Campus Update + Streak Reminder", body)
         if sent:
             st.sidebar.success(message)
@@ -1395,7 +1615,7 @@ else:
                 sent, email_message = send_email_alert(
                     recipients,
                     f"[{priority}] {category}: {title.strip()}",
-                    f"Hello student,\n\nA new notice was published on Smart Notice Alert System.\n\nTitle: {title.strip()}\nCategory: {category}\nPriority: {priority}\nDate: {notice_date.isoformat()}\nCollege: {college}\nDepartment: {department}\n\n{description.strip()}\n\nOpen the app: https://smart-notice-amrutha.streamlit.app\n\nNever miss an opportunity again.",
+                    f"Hello student,\n\nA new notice was published on Main Character Campus.\n\nTitle: {title.strip()}\nCategory: {category}\nPriority: {priority}\nDate: {notice_date.isoformat()}\nCollege: {college}\nDepartment: {department}\n\n{description.strip()}\n\nOpen the app: https://smart-notice-amrutha.streamlit.app\n\nNotices, grades, skills, resume, comeback — be the main character of your campus life.",
                 )
                 st.session_state.email_status = email_message
                 st.sidebar.success("Notice published successfully!")

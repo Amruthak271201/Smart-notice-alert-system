@@ -1,4 +1,4 @@
-# Smart Notice Alert System
+# Main Character Campus
 
 AI-powered campus notice, opportunity and student-life platform built with Python, Streamlit and SQLite.
 
