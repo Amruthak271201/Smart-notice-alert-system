@@ -14,6 +14,7 @@ def ist_today():
     return datetime.now(IST).date()
 
 import streamlit as st
+import urllib.request, json as _json
 import streamlit.components.v1 as components
 import json
 
@@ -23,6 +24,15 @@ try:
     ADMIN_PASSWORD = st.secrets["ADMIN_PASSWORD"]
 except Exception:
     ADMIN_PASSWORD = None
+
+
+def send_push_alert(title, body):
+    try:
+        key=st.secrets.get("PUSH_ADMIN_KEY","")
+        if not key: return False
+        req=urllib.request.Request("https://main-character-push.onrender.com/send",data=_json.dumps({"title":title,"body":body}).encode(),headers={"Content-Type":"application/json","X-Admin-Key":key},method="POST")
+        urllib.request.urlopen(req,timeout=20); return True
+    except Exception: return False
 
 def send_email_alert(recipients, subject, body):
     """Send email alerts using Streamlit secrets. Returns (sent_count, message)."""
@@ -1646,7 +1656,8 @@ else:
                     f"Hello student,\n\nA new notice was published on Main Character Campus.\n\nTitle: {title.strip()}\nCategory: {category}\nPriority: {priority}\nDate: {notice_date.isoformat()}\nCollege: {college}\nDepartment: {department}\n\n{description.strip()}\n\nOpen the app: https://smart-notice-amrutha.streamlit.app\n\nNotices, grades, skills, resume, comeback — be the main character of your campus life.",
                 )
                 st.session_state.email_status = email_message
-                st.sidebar.success("Notice published successfully!")
+                send_push_alert("🚨 "+title.strip(), description.strip()[:160])
+                st.sidebar.success("Notice published successfully! Push sent.")
                 st.sidebar.info(email_message)
                 st.rerun()
 
