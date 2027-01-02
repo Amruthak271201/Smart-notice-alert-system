@@ -89,6 +89,22 @@ button[data-baseweb="tab"] { color: #f8fafc !important; }
 div[data-testid="stRadio"] label p { color: #f8fafc !important; }
 section[data-testid="stSidebar"] div[data-testid="stRadio"] label p { color: #0f172a !important; }
 input, textarea, div[data-baseweb="select"] * { color: #0f172a !important; }
+/* Colourful, clear, phone-friendly */
+.stApp p, .stApp li, .stApp label { font-size: 17px !important; line-height: 1.55 !important; }
+div[data-testid="stCaptionContainer"] p { color: #e0e7ff !important; font-size: 15px !important; }
+div[data-testid="stMetric"] { background: linear-gradient(135deg,#ec4899,#8b5cf6) !important; border: 2px solid #f9a8d4 !important; box-shadow: 0 10px 24px rgba(0,0,0,.35); }
+div[data-testid="stMetricLabel"] p { color: #fff !important; font-weight: 800 !important; font-size: 16px !important; }
+div[data-testid="stMetricValue"] { color: #fff !important; font-weight: 900 !important; }
+div[data-testid="stMetricDelta"] { background: #fef08a !important; color: #111827 !important; border-radius: 999px; padding: 3px 10px !important; font-weight: 800 !important; }
+div[data-testid="stMetricDelta"] * { color: #111827 !important; }
+.card { background: linear-gradient(135deg,#06b6d4,#8b5cf6,#ec4899) !important; border: 2px solid rgba(255,255,255,.7) !important; font-weight: 700; }
+.stButton button, .stFormSubmitButton button { background: linear-gradient(90deg,#ec4899,#f97316) !important; color: #fff !important; font-weight: 900 !important; font-size: 17px !important; border-radius: 14px !important; min-height: 52px; width: 100%; }
+button[data-baseweb="tab"] { font-size: 17px !important; font-weight: 800 !important; }
+@media (max-width: 700px) {
+  .hero { padding: 20px; } .hero h1 { font-size: 32px; } .hero p { font-size: 16px; }
+  div[data-testid="stMetricValue"] { font-size: 30px !important; }
+  .block-container { padding-left: 1rem !important; padding-right: 1rem !important; }
+}
 </style>
 """, unsafe_allow_html=True)
 
